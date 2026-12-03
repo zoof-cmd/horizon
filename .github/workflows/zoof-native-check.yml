@@ -102,3 +102,46 @@ jobs:
           name: horizon-sdk-linux-x86_64
           path: horizon-sdk-linux-x86_64.tar.gz
           retention-days: 7
+
+  sdk-windows:
+    # The prebuilt game for native mods on Windows x64, as upstream's prebuilt-game-build builds it: an exact
+    # x86_64-pc-windows-gnu host toolchain (what horizon-native-build installs there) on a Windows runner.
+    name: sdk windows
+    runs-on: windows-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTC_WRAPPER: ''
+      RUSTC_WORKSPACE_WRAPPER: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Read Rust version
+        id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}-x86_64-pc-windows-gnu
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Exact compiler host
+        run: rustc -vV | grep -Fx "host: x86_64-pc-windows-gnu"
+      - name: Build the prebuilt game
+        run: python tools/prebuilt_game.py build prebuilt
+      - name: Smoke test a starter mod against it
+        run: python tools/prebuilt_game.py smoke prebuilt
+      - name: Archive
+        run: |
+          du -sh prebuilt
+          cat prebuilt/horizon-prebuilt.json | head -8
+          tar -czf horizon-sdk-windows-x64.tar.gz prebuilt
+          ls -l horizon-sdk-windows-x64.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horizon-sdk-windows-x64
+          path: horizon-sdk-windows-x64.tar.gz
+          retention-days: 7
