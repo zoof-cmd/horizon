@@ -129,7 +129,8 @@ jobs:
         with:
           python-version: '3.12'
       - name: Exact compiler host
-        run: rustc -vV | grep -Fx "host: x86_64-pc-windows-gnu"
+        run: |
+          rustc -vV | grep -Fx "host: x86_64-pc-windows-gnu"
       - name: Build the prebuilt game
         run: python tools/prebuilt_game.py build prebuilt
       - name: Smoke test a starter mod against it
