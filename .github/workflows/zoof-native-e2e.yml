@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  RELEASE: nightly-2026-12-03-c5a34fd
+  RELEASE: nightly-2026-12-03-7c2220d
   MIRROR: https://horizon-mirror.nikitagrimm.de
   MOD_FILE: skins_3d-2.0.1.hmod
   MOD_SHA256: a0248c381a0e5f803aa5f4e85152ed8813a7e049699b066506a569e93db1b695
@@ -31,20 +31,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - name: Read Rust version
-        id: rust
-        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
-        with:
-          toolchain: ${{ steps.rust.outputs.version }}
-      - name: The launcher library's headers
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-dev \
-            libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libssl-dev libx11-dev \
-            libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libx11-xcb-dev pkg-config clang
-      - name: horizon-native-build from this branch
-        run: cargo build --release --locked --manifest-path launcher/Cargo.toml --bin horizon-native-build
       - name: The release, checked against its SHA256SUMS
         run: |
           set -euo pipefail
@@ -87,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           rel="$RUNNER_TEMP/rel"
-          launcher/target/release/horizon-native-build --build "$rel/horizon-linux-x86_64" \
+          "$rel/horizon-linux-x86_64/horizon-native-build" --build "$rel/horizon-linux-x86_64" \
             --resources "$RUNNER_TEMP/resources" --sdk "$rel/prebuilt" --source "$rel/horizon-source.tar.gz" \
             --home "$RUNNER_TEMP/home" --work "$RUNNER_TEMP/work" | tee "$RUNNER_TEMP/build.jsonl"
           last=$(tail -1 "$RUNNER_TEMP/build.jsonl")
@@ -97,9 +83,10 @@ jobs:
         if: always()
         run: |
           find "$RUNNER_TEMP/work" -maxdepth 3 -name build.log -exec tail -200 {} \; || true
-      - name: The built game holds horizon-client
+      - name: The built game holds horizon-client and .installed
         run: |
           set -euo pipefail
           built=$(tail -1 "$RUNNER_TEMP/build.jsonl" | sed -E 's/.*"built" *: *"([^"]*)".*/\1/')
           ls -la "$built" | head -20
           test -x "$built/horizon-client"
+          test -f "$built/.installed"
