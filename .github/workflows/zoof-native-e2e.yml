@@ -31,6 +31,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      - name: What a Linux native build needs from the system (as the tool tells players)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential pkg-config libasound2-dev libudev-dev
       - name: The release, checked against its SHA256SUMS
         run: |
           set -euo pipefail
