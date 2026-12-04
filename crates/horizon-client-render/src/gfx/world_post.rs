@@ -177,7 +177,7 @@ impl UpscalerBackend for TaaResources {
             })];
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Horizon TAA"),
-                timestamp_writes: timing.as_deref_mut().and_then(|t| t.writes(self.name())),
+                timestamp_writes: timing.and_then(|t| t.writes(self.name())),
                 color_attachments: &attachments,
                 ..Default::default()
             });
