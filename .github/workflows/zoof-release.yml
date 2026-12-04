@@ -3,7 +3,8 @@ name: zoof release
 # Artifacts: horizon-linux-x86_64.tar.gz, horizon-windows-x64.zip (each with horizon-native-build), horizon-source.tar.gz,
 # horizon-sdk-linux-x86_64.tar.gz and horizon-sdk-windows-x64.tar.gz (the prebuilt game for native mods, when they
 # build), SHA256SUMS.
-# Published to GitHub Releases with tag nightly-<YYYY-MM-DD>-<short-sha>.
+# Published to GitHub Releases with tag nightly-<YYYY-MM-DD>-<short-sha>; a test/** branch gets a pre-release
+# tagged test-<branch>-<short-sha> instead.
 on:
   workflow_dispatch:
   push:
