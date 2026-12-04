@@ -7,7 +7,7 @@ name: zoof release
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'test/**']
     paths:
       - 'crates/**'
       - 'Cargo.*'
@@ -420,6 +420,12 @@ jobs:
           SHORT=${GITHUB_SHA:0:7}
           TAG="nightly-${DATE}-${SHORT}"
           TITLE="Nightly ${DATE} · ${SHORT}"
+          # A test branch: a pre-release of its own, never the latest.
+          if [ "${GITHUB_REF_NAME}" != "main" ]; then
+            BRANCH=$(echo "${GITHUB_REF_NAME}" | tr '/' '-')
+            TAG="test-${BRANCH}-${SHORT}"
+            TITLE="Test ${GITHUB_REF_NAME} · ${SHORT}"
+          fi
           echo "date=${DATE}" >> "$GITHUB_OUTPUT"
           echo "short=${SHORT}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -465,8 +471,14 @@ jobs:
           SDK_ASSETS: ${{ steps.sdk_assets.outputs.assets }}
         run: |
           cd dist
-          gh release create "$TAG" --target "${GITHUB_SHA}" --latest \
-            --title "$TITLE" --notes "Nightly build from commit ${GITHUB_SHA:0:7}" \
+          if [ "${GITHUB_REF_NAME}" = "main" ]; then
+            KIND=(--latest); NOTES="Nightly build from commit ${GITHUB_SHA:0:7}"
+          else
+            KIND=(--prerelease --latest=false)
+            NOTES="Test build of ${GITHUB_REF_NAME} (commit ${GITHUB_SHA:0:7}), not a nightly: for testing only."
+          fi
+          gh release create "$TAG" --target "${GITHUB_SHA}" "${KIND[@]}" \
+            --title "$TITLE" --notes "$NOTES" \
             horizon-linux-x86_64.tar.gz \
             horizon-windows-x64.zip \
             horizon-source.tar.gz \
