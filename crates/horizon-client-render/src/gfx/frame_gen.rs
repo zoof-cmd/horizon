@@ -213,9 +213,6 @@ struct Gpu {
 
 /// This frame's camera, for the interpolation.
 pub struct Camera {
-    /// The world's projection this frame (with TAA's jitter) and without the jitter.
-    pub jittered: Mat4,
-    pub view_proj: Mat4,
     pub depth: wgpu::TextureView,
     pub render_size: [u32; 2],
     pub jitter: [f32; 2],
@@ -338,6 +335,28 @@ impl FrameGen {
         self.motion
             .get_or_insert_with(|| motion::ObjectMotion::new(device, Some(atlas.clone()), false))
             .track(entities, spans, camera);
+    }
+
+    /// Draw the motion of what moves on its own, at the world's render size (`size`),
+    /// for the passes that reproject through it: TAA and frame generation. The
+    /// texture, or `None` without tracked entities (`track_entities` did not run).
+    /// `jittered`: the world's projection this frame, `current`: the same without
+    /// the jitter, `previous`: last frame's from this frame's camera.
+    #[allow(clippy::too_many_arguments)]
+    pub fn object_motion(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        size: [u32; 2],
+        jittered: Mat4,
+        current: Mat4,
+        previous: Mat4,
+        depth: &wgpu::TextureView,
+    ) -> Option<wgpu::TextureView> {
+        let motion = self.motion.as_mut()?;
+        motion.prepare(device, queue, size, jittered, current, previous);
+        Some(motion.draw(device, encoder, depth))
     }
 
     /// This frame's unjittered clip space to the last frame's, from their `view_proj`s
@@ -467,6 +486,8 @@ impl FrameGen {
     /// Draw the made frame's world onto `generated`. `peak`: on the float frame, the
     /// display's peak in paper whites (`OpticalFlow::dispatch`). Returns false when there is
     /// no made frame (the first after a reset): `generated` then holds this frame's world.
+    /// `object_motion`: the motion of what moves on its own, drawn this frame
+    /// (`object_motion`).
     #[allow(clippy::too_many_arguments)]
     pub fn generate(
         &mut self,
@@ -476,6 +497,7 @@ impl FrameGen {
         generated: &wgpu::TextureView,
         camera: &Camera,
         peak: Option<f32>,
+        object_motion: &wgpu::TextureView,
     ) -> bool {
         let gpu = self.gpu.as_mut().expect("world() ran this frame");
         // Real frames too fast for a made one each (`Worth`): none, and the next one made
@@ -487,19 +509,6 @@ impl FrameGen {
         }
         let reset = gpu.reset || camera.reproject.is_none();
         let reproject = camera.reproject.unwrap_or(Mat4::IDENTITY);
-        let motion = self
-            .motion
-            .as_mut()
-            .expect("track_entities() ran this frame");
-        motion.prepare(
-            device,
-            queue,
-            camera.render_size,
-            camera.jittered,
-            camera.view_proj,
-            reproject * camera.view_proj,
-        );
-        let object_motion = motion.draw(device, encoder, &camera.depth);
         gpu.flow
             .dispatch(device, queue, encoder, &gpu.world, peak, reset);
         gpu.interpolation.dispatch(
@@ -512,7 +521,7 @@ impl FrameGen {
                 render_size: camera.render_size,
                 jitter: camera.jitter,
                 reproject,
-                object_motion: &object_motion,
+                object_motion,
                 near: camera.near,
                 far: camera.far,
                 fov_y: camera.fov_y,
@@ -523,7 +532,7 @@ impl FrameGen {
         );
         gpu.reset = false;
         if debug() == Some("motion") {
-            let group = gpu.present.bind(device, &object_motion);
+            let group = gpu.present.bind(device, object_motion);
             gpu.present.finish_with(encoder, generated, &group, None);
             return true;
         }
@@ -615,6 +624,7 @@ impl super::Renderer {
         camera: &Camera,
         overlay: &super::Overlay,
         (view_target, target, generated): (&wgpu::TextureView, &wgpu::Texture, &wgpu::Texture),
+        object_motion: &wgpu::TextureView,
     ) -> bool {
         let format = self.output.frame.format;
         let world = self.frame_gen.world(&self.device, &self.config, format);
@@ -683,9 +693,15 @@ impl super::Renderer {
             }
         };
         let (device, queue) = (&self.device, &self.queue);
-        let made = self
-            .frame_gen
-            .generate(device, queue, encoder, made_onto.0, camera, peak);
+        let made = self.frame_gen.generate(
+            device,
+            queue,
+            encoder,
+            made_onto.0,
+            camera,
+            peak,
+            object_motion,
+        );
         // With HDR output, a reset's world too under the debug view, which shows `generated`.
         if made || peak.is_some() && generated_only() {
             self.draw_overlay(encoder, frame, made_onto.0, made_onto.1, overlay);

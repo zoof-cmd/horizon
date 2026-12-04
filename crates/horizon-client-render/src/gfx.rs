@@ -9139,6 +9139,13 @@ impl Renderer {
             frame.camera,
         );
         let jittered = jitter * view_proj;
+        // The camera's motion since the last frame, for the passes that reproject
+        // through it: frame generation and TAA.
+        let camera_motion = if fg || self.world_post.taa_running() {
+            self.frame_gen.camera_motion(view_proj, frame.camera)
+        } else {
+            None
+        };
         if frame.title {
             self.panorama.prepare(
                 &self.device,
@@ -10568,6 +10575,10 @@ impl Renderer {
         if fg {
             self.frame_gen
                 .halfway_hand(frame.hand, hand_view, &mut self.entity_batch.combined);
+        }
+        // TAA reprojects through the motion of what moves on its own, and tracks
+        // it as frame generation does.
+        if fg || self.world_post.taa_running() {
             self.frame_gen.track_entities(
                 &self.device,
                 &self.entity_atlas,
@@ -13135,6 +13146,28 @@ impl Renderer {
                 self.draw_hand(&mut pass, hand_quads, world_quads + additive_quads);
             }
         }
+        // The motion of what moves on its own: drawn where the world's depth shows
+        // it, before the world is resolved. TAA reprojects through it, frame
+        // generation reads it.
+        let object_motion = if fg || self.world_post.taa_running() {
+            match scaled.as_ref().map(|(_, depth)| depth) {
+                Some(depth) => self.frame_gen.object_motion(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    self.world_post.size().unwrap_or(size),
+                    jittered,
+                    view_proj,
+                    camera_motion.unwrap_or(Mat4::IDENTITY) * view_proj,
+                    depth,
+                ),
+                None => None,
+            }
+        } else {
+            None
+        };
+        self.world_post
+            .set_motion(&self.device, object_motion.as_ref());
         if let Some((color, depth)) = &scaled
             && pack_post
             && let Some((dimension, Some(mut post))) = self.pack_post.take()
@@ -13364,12 +13397,10 @@ impl Renderer {
                 });
             }
             let camera = frame_gen::Camera {
-                jittered,
-                view_proj,
                 depth: depth.clone(),
                 render_size: self.world_post.size().unwrap_or(size),
                 jitter: self.world_post.jitter_pixels(),
-                reproject: self.frame_gen.camera_motion(view_proj, frame.camera),
+                reproject: camera_motion,
                 near: NEAR_PLANE,
                 far: frame.depth_far,
                 fov_y: frame.fov_degrees.to_radians(),
@@ -13386,7 +13417,10 @@ impl Renderer {
                 hand_view_proj,
             };
             let onto = (&view_target, &target_texture, generated);
-            fg_made = self.draw_generated(&mut encoder, frame, &camera, &overlay, onto);
+            let motion = object_motion
+                .as_ref()
+                .expect("track_entities() ran this frame");
+            fg_made = self.draw_generated(&mut encoder, frame, &camera, &overlay, onto, motion);
         } else if scaled.is_some() {
             self.world_post.finish(
                 &mut self.uploads,
@@ -15532,7 +15566,9 @@ mod tests {
         // depth binding could not translate, so TAA and the blit never came up. The HUD's
         // CIT glint sampled one image through two samplers until arismoko/horizon#2386.
         for (file, entry) in [
-            ("world_post.wgsl", "fs_taa"),
+            ("world_post.wgsl", "fs_upsample"),
+            ("world_post.wgsl", "fs_accumulate"),
+            ("world_post.wgsl", "fs_rcas"),
             ("pack_post.wgsl", "fs_blit"),
             ("hud.wgsl", "fs_cit_glint"),
         ] {
