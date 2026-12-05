@@ -1,6 +1,6 @@
-// FSR takes current-to-previous motion in rendered pixels. Its dispatch scales
-// those vectors by the render dimensions, while TAA consumes the same motion as
-// a previous-minus-current UV offset.
+// FSR takes current-to-previous motion in rendered pixels. Its dispatch uses a
+// motion_vector_scale of one, which the host divides by the render dimensions,
+// while TAA consumes the same motion as a previous-minus-current UV offset.
 struct Motion {
     // This frame's unjittered clip space to the previous frame's, exactly TAA's.
     reproject: mat4x4<f32>,

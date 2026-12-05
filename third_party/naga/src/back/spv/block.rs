@@ -3851,11 +3851,34 @@ impl BlockContext<'_> {
                     ref arguments,
                     result,
                 } => {
+                    // Horizon: a pointer into a composite (`f(&a[i])`, valid WGSL) is an
+                    // access chain that `cache_expression_value` puts off until something
+                    // dereferences it, so it has no cached id: build its `OpAccessChain` here,
+                    // as `Load` and `Store` do. Upstream naga 30.0.1 panics with "Expression
+                    // [n] is not cached!" (AMD FSR 3.1's WGSL port passes such pointers).
+                    let mut argument_ids = Vec::with_capacity(arguments.len());
+                    for &argument in arguments {
+                        let id = if self.cached.ids[argument] != 0 {
+                            self.cached[argument]
+                        } else {
+                            match self.write_access_chain(
+                                argument,
+                                &mut block,
+                                AccessTypeAdjustment::None,
+                            )? {
+                                ExpressionPointer::Ready { pointer_id } => pointer_id,
+                                ExpressionPointer::Conditional { .. } => {
+                                    return Err(Error::FeatureNotImplemented(
+                                        "a bounds-checked pointer as a function argument",
+                                    ));
+                                }
+                            }
+                        };
+                        argument_ids.push(id);
+                    }
                     let id = self.gen_id();
                     self.temp_list.clear();
-                    for &argument in arguments {
-                        self.temp_list.push(self.cached[argument]);
-                    }
+                    self.temp_list.extend(argument_ids);
 
                     let type_id = match result {
                         Some(expr) => {
