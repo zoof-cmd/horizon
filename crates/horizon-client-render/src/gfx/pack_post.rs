@@ -599,6 +599,16 @@ struct Mips {
 struct FinalTarget {
     size: [u32; 2],
     view: wgpu::TextureView,
+    /// The same picture without sRGB decoding, for FSR 1 to filter perceptual values (the
+    /// same view as `view` where the screen's format is not sRGB).
+    filter: wgpu::TextureView,
+}
+
+/// `HORIZON_PACK_FSR1=0`: a scaled pack's picture reaches the window by the plain bilinear
+/// copy, as before FSR 1, to compare the two.
+fn pack_fsr1_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HORIZON_PACK_FSR1").as_deref() != Ok("0"))
 }
 
 struct Targets {
@@ -858,6 +868,12 @@ pub struct PackPost {
     upscale: (wgpu::RenderPipeline, wgpu::BindGroupLayout),
     /// The picture `final` draws while the world's size is not the window's.
     final_target: Option<FinalTarget>,
+    /// AMD's FSR 1, which takes that picture to the window when it is smaller (Resolution
+    /// Scale or Dynamic Resolution below 100%): EASU's edge-aware upscale, then RCAS's
+    /// sharpening at Upscaling Sharpness. Made on first use.
+    fsr1: Option<super::fsr1::Fsr1>,
+    /// Upscaling Sharpness, 0..=1, for FSR 1's RCAS (`set_upscale_sharpness`).
+    upscale_sharpness: f32,
     /// Frames in a row given up for want of video memory (`targets.rs`).
     given_up: u32,
     /// What a scaled screenshot's frame made without scopes of its own (`targets.rs`): the
@@ -3660,6 +3676,8 @@ impl PackPost {
             copy,
             upscale,
             final_target: None,
+            fsr1: None,
+            upscale_sharpness: 0.85,
             given_up: 0,
             unchecked: (0, false),
             screen,
@@ -4776,6 +4794,11 @@ impl PackPost {
         self.cloud_draw = clouds.filter(|c| c.quads > 0);
     }
 
+    /// Upscaling Sharpness, 0..=1: how much FSR 1's RCAS sharpens a scaled picture.
+    pub fn set_upscale_sharpness(&mut self, sharpness: f32) {
+        self.upscale_sharpness = sharpness.clamp(0.0, 1.0);
+    }
+
     /// Beacon beams (before water depth writes), translucent terrain, then the remaining late
     /// entity parts.
     fn draw_translucent(
@@ -5364,6 +5387,7 @@ impl PackPost {
             self.water_mask_dirty = false;
         }
         let final_view = self.final_target.as_ref().map(|t| t.view.clone());
+        let final_filter = self.final_target.as_ref().map(|t| t.filter.clone());
         if let Some((layout, ids, rects)) = &self.block_ids {
             // A page that grew has a new buffer.
             self.page_groups
@@ -5787,6 +5811,27 @@ impl PackPost {
             rp.set_pipeline(&self.copy.0);
             rp.set_bind_group(0, &group, &[]);
             rp.draw(0..3, 0..1);
+        } else if let Some(picture) = &final_filter
+            && size[0] <= window[0]
+            && size[1] <= window[1]
+            && pack_fsr1_enabled()
+            && super::fsr1::Fsr1::supports(self.screen)
+        {
+            // A smaller picture onto the window with FSR 1. The pack's `final` drew it in the
+            // window's format, so it reads as the window would have shown it, before any
+            // sharpening: the filters see its perceptual values (`FinalTarget::filter`).
+            let format = self.screen;
+            let fsr1 = self
+                .fsr1
+                .get_or_insert_with(|| super::fsr1::Fsr1::new(device, queue, format));
+            fsr1.upscale(
+                encoder,
+                picture,
+                size,
+                screen,
+                window,
+                self.upscale_sharpness,
+            );
         } else if let Some(picture) = &final_view {
             // The picture at the world's size onto the window: one upscale, smoothly.
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
