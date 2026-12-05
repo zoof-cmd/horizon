@@ -653,6 +653,8 @@ pub mod external;
 mod flat;
 mod frame_export;
 mod frame_gen;
+#[allow(dead_code)]
+mod fsr1;
 pub use frame_export::{ExportFrame, FRAME_EXPORT_STALL_TIMEOUT};
 pub(crate) mod frame_targets;
 mod frustum;
