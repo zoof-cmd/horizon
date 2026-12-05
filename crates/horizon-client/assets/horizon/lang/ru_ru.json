@@ -1028,5 +1028,8 @@
   "Shadow Quality": "Качество теней",
   "Max Shadow Distance": "Макс. дальность теней",
   "Shadow map size vs the pack's. Lower: faster, softer shadows. 1x by default.": "Размер карты теней относительно пака. Меньше — быстрее, тени мягче. По умолчанию 1x.",
-  "How far terrain casts pack shadows, in chunks. Lower: faster. 32 by default.": "Как далеко рельеф отбрасывает тени пака, в чанках. Меньше — быстрее. По умолчанию 32."
+  "How far terrain casts pack shadows, in chunks. Lower: faster. 32 by default.": "Как далеко рельеф отбрасывает тени пака, в чанках. Меньше — быстрее. По умолчанию 32.",
+  "Upscaler": "Апскейлер",
+  "TAA or AMD FSR 3.1 rebuilds the world. FSR: sharper in motion, more GPU.": "Мир восстанавливает TAA или AMD FSR 3.1. FSR чётче в движении, но тяжелее для видеокарты.",
+  "AMD FSR 3.1": "AMD FSR 3.1"
 }

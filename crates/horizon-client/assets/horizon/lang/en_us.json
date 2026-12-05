@@ -1330,5 +1330,8 @@
   "Shadow Quality": "Shadow Quality",
   "Max Shadow Distance": "Max Shadow Distance",
   "Shadow map size vs the pack's. Lower: faster, softer shadows. 1x by default.": "Shadow map size vs the pack's. Lower: faster, softer shadows. 1x by default.",
-  "How far terrain casts pack shadows, in chunks. Lower: faster. 32 by default.": "How far terrain casts pack shadows, in chunks. Lower: faster. 32 by default."
+  "How far terrain casts pack shadows, in chunks. Lower: faster. 32 by default.": "How far terrain casts pack shadows, in chunks. Lower: faster. 32 by default.",
+  "Upscaler": "Upscaler",
+  "TAA or AMD FSR 3.1 rebuilds the world. FSR: sharper in motion, more GPU.": "TAA or AMD FSR 3.1 rebuilds the world. FSR: sharper in motion, more GPU.",
+  "AMD FSR 3.1": "AMD FSR 3.1"
 }
