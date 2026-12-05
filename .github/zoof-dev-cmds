@@ -1,0 +1,2 @@
+cargo clippy --profile fast --locked -p horizon-client-render --all-targets -- -D warnings 2>&1 | grep -E "^(warning|error)|^\s+-->|^\s+\||= note|= help" | head -120; test ${PIPESTATUS[0]} -eq 0
+cargo test --profile fast --locked -p horizon-client-render --lib -- world_post graphics fsr pack_post frame_gen pack_uniforms options_ui 2>&1 | grep -E "^test .*FAILED|panicked|test result|^error" | head -40; test ${PIPESTATUS[0]} -eq 0

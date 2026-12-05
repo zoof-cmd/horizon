@@ -69,6 +69,12 @@ pub(super) fn native_pack_allowed() -> bool {
         .get_or_init(|| std::env::var("HORIZON_FRAMEGEN_NATIVE_PACK").map_or(true, |v| v != "0"))
 }
 
+/// Frame generation with a `shaders/` pack, unless `HORIZON_FRAMEGEN_PACK=0`. Read once.
+pub(super) fn classic_pack_allowed() -> bool {
+    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALLOWED.get_or_init(|| std::env::var("HORIZON_FRAMEGEN_PACK").map_or(true, |v| v != "0"))
+}
+
 pub struct FrameGen {
     pub on: bool,
     /// The refusal reason last logged, so a standing one logs once, not per frame.
@@ -807,6 +813,10 @@ impl super::Renderer {
     /// pass into `generated`, so the two match in brightness, tone curve and HUD; then this
     /// frame's world takes the frame. Under `HORIZON_FRAMEGEN_DEBUG` it is the made frame's
     /// world again, so screenshots, drawn from HDR's targets, show the made frame too.
+    ///
+    /// `composed`: a `shaders/` pack already drew its picture onto the frame's world
+    /// (`FrameGen::world`), so the engine's resolve does not.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_generated(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -815,6 +825,7 @@ impl super::Renderer {
         overlay: &super::Overlay,
         (view_target, target, generated): (&wgpu::TextureView, &wgpu::Texture, &wgpu::Texture),
         object_motion: &wgpu::TextureView,
+        composed: bool,
     ) -> bool {
         let format = self.output.frame.format;
         let world = self.frame_gen.world(&self.device, &self.config, format);
@@ -844,7 +855,9 @@ impl super::Renderer {
                     .finish(&mut self.uploads, encoder, &fxaa, self.own_timing.as_mut());
                 Some(fxaa)
             });
-        if !native_tonemap {
+        if composed {
+            // The pack's picture is there already.
+        } else if !native_tonemap {
             let timing = self.own_timing.as_mut();
             self.world_post
                 .finish(&mut self.uploads, encoder, &world, timing);

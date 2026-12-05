@@ -445,6 +445,10 @@ pub struct FrameUniforms {
     pub shadow: Shadow,
     /// The pack's smoothing half-lives in ticks (`horizon_shaders::HALF_LIVES`).
     pub half_lives: [Option<f32>; 4],
+    /// The sub-pixel jitter in clip space FSR 3.1 asks of the projection
+    /// (`PackPost::set_jitter`), zero without it: `gbufferProjection` and what derives from
+    /// it take it, as a GL game's TAA jitters the projection matrix itself.
+    pub jitter: [f32; 2],
 }
 
 impl Default for FrameUniforms {
@@ -463,6 +467,7 @@ impl Default for FrameUniforms {
             center_depth: None,
             shadow: Shadow::default(),
             half_lives: [None; 4],
+            jitter: [0.0; 2],
         }
     }
 }
@@ -688,6 +693,16 @@ pub fn shadow_culling_at(light: Vec3, camera: DVec3, shadow: &Shadow) -> Mat4 {
     depth * gl * view
 }
 
+/// `projection` and its inverse moved by `jitter` in clip space; unchanged, to the bit,
+/// without one.
+fn jittered(projection: Mat4, inverse: Mat4, jitter: [f32; 2]) -> (Mat4, Mat4) {
+    if jitter == [0.0; 2] {
+        return (projection, inverse);
+    }
+    let moved = Mat4::from_translation(Vec3::new(jitter[0], jitter[1], 0.0)) * projection;
+    (moved, moved.inverse())
+}
+
 /// How far toward the light a `shadowMapFov` projection starts, in blocks.
 const SHADOW_EYE: f32 = 100.0;
 
@@ -844,6 +859,8 @@ impl FrameUniforms {
         };
         let (projection, projection_inverse) =
             pack_projection(frame.fov_degrees, aspect, frame.depth_far);
+        let (projection, projection_inverse) =
+            jittered(projection, projection_inverse, self.jitter);
         let camera = frame.camera.as_vec3();
         let first_frame = self.previous.is_none();
         let (previous_exact, previous_view, previous_projection) =

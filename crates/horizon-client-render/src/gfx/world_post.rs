@@ -61,6 +61,16 @@ struct FsrPath {
     show: wgpu::BindGroup,
     /// No frame went through it yet: the first starts FSR's history over.
     fresh: Cell<bool>,
+    /// Made for a `shaders/` pack's picture (`finish_pack_fsr`): its motion reads the pack's
+    /// depth, turned into the engine's (`pack_depth`).
+    pack: bool,
+}
+
+/// A `shaders/` pack's depthtex0 in the engine's convention, for FSR 3.1 and frame generation:
+/// the screen's rows and reversed depth (`fsr_pack_depth.wgsl`), at the pack's render size.
+struct PackDepth {
+    size: [u32; 2],
+    view: wgpu::TextureView,
 }
 
 struct WorldTarget {
@@ -291,6 +301,18 @@ pub struct Post {
     /// The camera's near and far planes' distances and its vertical field of view in
     /// radians, from this frame's projection (`jitter`), for FSR.
     camera_planes: [f32; 3],
+    /// This frame is a `shaders/` pack's (`set_pack_frame`).
+    pack_frame: bool,
+    /// FSR 3.1 rebuilds the pack's picture this frame (`jitter`): it runs with the Upscaler on
+    /// FSR while the pack draws smaller than the window.
+    pack_fsr: bool,
+    /// The pack's unjittered projection and camera last frame, for its motion vectors.
+    pack_previous: Option<(DMat4, DVec3)>,
+    /// The window's size the pack's picture is rebuilt to.
+    pack_output: [u32; 2],
+    /// The pack's depth in the engine's convention, and what converts it.
+    pack_depth: Option<PackDepth>,
+    pack_depth_pipeline: Option<(wgpu::RenderPipeline, wgpu::BindGroupLayout)>,
 }
 
 /// What the colour TAA's history keeps was drawn under: a change makes the history unusable.
@@ -579,7 +601,228 @@ impl Post {
             fsr_failed: Cell::new(false),
             fsr_last: Cell::new(None),
             camera_planes: [0.05, 1000.0, 1.0],
+            pack_frame: false,
+            pack_fsr: false,
+            pack_previous: None,
+            pack_output: [1, 1],
+            pack_depth: None,
+            pack_depth_pipeline: None,
         }
+    }
+
+    /// Whether this frame is a `shaders/` pack's, set before `jitter`: with the Upscaler on
+    /// FSR, FSR 3.1 then rebuilds the pack's picture (`finish_pack_fsr`) in FSR 1's place.
+    pub(super) fn set_pack_frame(&mut self, pack: bool) {
+        self.pack_frame = pack;
+    }
+
+    /// FSR 3.1 rebuilds a `shaders/` pack's picture this frame: the pack draws jittered
+    /// (`pack_jitter_clip`) and leaves its picture to `finish_pack_fsr`.
+    pub(super) fn pack_fsr_running(&self) -> bool {
+        self.pack_fsr
+    }
+
+    /// The jitter a `shaders/` pack's projection takes this frame, in clip space; zero
+    /// unless FSR 3.1 rebuilds its picture.
+    pub(super) fn pack_jitter_clip(&self) -> [f32; 2] {
+        if self.pack_fsr {
+            self.jitter_clip()
+        } else {
+            [0.0; 2]
+        }
+    }
+
+    /// Whether FSR 3.1 could take a pack's frame: picked, available, and an SDR frame.
+    fn pack_fsr_wanted(&self) -> bool {
+        self.pack_frame
+            && self.upscaler == UpscalerKind::Fsr
+            && self.fsr_motion.is_some()
+            && !self.fsr_failed.get()
+            && self.format != wgpu::TextureFormat::Rgba16Float
+    }
+
+    /// A pack frame's jitter for FSR 3.1: its sequence at the pack's render size, and the
+    /// reprojection of the pack's camera since the last frame, for the motion vectors.
+    fn pack_jitter(
+        &mut self,
+        size: [u32; 2],
+        output: [u32; 2],
+        view_proj: Mat4,
+        camera: DVec3,
+    ) -> Mat4 {
+        self.taa_on = false;
+        self.taa_previous = None;
+        self.jitter_on = true;
+        self.pack_fsr = true;
+        self.pack_output = output;
+        self.taa_frame = self.taa_frame.wrapping_add(1);
+        self.camera_planes = camera_planes(view_proj);
+        let phases =
+            ffx_fsr3_upscaler_get_jitter_phase_count(size[0] as i32, output[0] as i32).max(1);
+        let i = (self.taa_frame % phases as u32) as i32;
+        let (x, y) = ffx_fsr3_upscaler_get_jitter_offset(i, phases).unwrap_or((0.0, 0.0));
+        let jitter = Vec2::new(x, -y) * 2.0 / Vec2::new(size[0] as f32, size[1] as f32);
+        let current = view_proj.as_dmat4();
+        let (reproject, reset) = match self.pack_previous {
+            Some((previous, previous_camera)) => (
+                reprojection(previous, previous_camera, current, camera),
+                0.0,
+            ),
+            None => (DMat4::IDENTITY, 1.0),
+        };
+        self.pack_previous = Some((current, camera));
+        self.taa_this_frame = TaaUniform {
+            reproject: reproject.as_mat4().to_cols_array_2d(),
+            jitter: [jitter.x, jitter.y, reset, 0.0],
+            sizes: [
+                size[0] as f32,
+                size[1] as f32,
+                output[0] as f32,
+                output[1] as f32,
+            ],
+        };
+        Mat4::from_translation(jitter.extend(0.0))
+    }
+
+    /// The pack's depth at `size` in the engine's convention, made where missing.
+    fn fit_pack_depth(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+        if self.pack_depth.as_ref().is_some_and(|d| d.size == size) {
+            return;
+        }
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Shader pack depth for FSR"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        self.pack_depth = Some(PackDepth { size, view });
+    }
+
+    /// A `shaders/` pack's depthtex0 (GL's rows and window depth) into the engine's
+    /// convention, at its size: what FSR 3.1's motion and depth, and frame generation, read.
+    pub(super) fn convert_pack_depth(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pack_depth: &wgpu::TextureView,
+    ) -> wgpu::TextureView {
+        let texture = pack_depth.texture();
+        let size = [texture.width(), texture.height()];
+        self.fit_pack_depth(device, size);
+        let (pipeline, layout) = self
+            .pack_depth_pipeline
+            .get_or_insert_with(|| fsr::pack_depth_pipeline(device));
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Shader pack depth for FSR"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(pack_depth),
+            }],
+        });
+        let target = &self.pack_depth.as_ref().expect("fitted above").view;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Shader pack depth for FSR"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: target,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        target.clone()
+    }
+
+    /// FSR 3.1 rebuilds a `shaders/` pack's `picture` (what its `final` drew at the render
+    /// size, in the screen's rows) onto `screen`, from the pack's depthtex0 (`pack_depth`).
+    /// False where it doesn't run or failed (logged, and FSR 1 from then on): the caller then
+    /// upscales the picture itself.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_pack_fsr(
+        &mut self,
+        device: &wgpu::Device,
+        uploads: &mut super::upload::Uploads,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &wgpu::TextureView,
+        picture: &wgpu::TextureView,
+        pack_depth: &wgpu::TextureView,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) -> bool {
+        let render = [picture.texture().width(), picture.texture().height()];
+        let ready = self.pack_fsr
+            && self
+                .fsr
+                .as_ref()
+                .is_some_and(|f| f.pack && f.render == render && f.output == self.pack_output);
+        if !ready || self.fsr_motion.is_none() {
+            return false;
+        }
+        let depth = self.convert_pack_depth(device, encoder, pack_depth);
+        let (Some(path), Some(motion)) = (&self.fsr, &self.fsr_motion) else {
+            return false;
+        };
+        motion.record(
+            uploads,
+            encoder,
+            self.taa_this_frame.reproject,
+            render,
+            self.motion.as_ref().unwrap_or(&self.no_motion),
+            &path.motion,
+        );
+        let now = std::time::Instant::now();
+        let delta = self
+            .fsr_last
+            .replace(Some(now))
+            .map_or(16.7, |last| (now - last).as_secs_f32() * 1000.0);
+        let [near, far, fov_y] = self.camera_planes;
+        let j = self.taa_this_frame.jitter;
+        let jitter = [
+            j[0] * render[0] as f32 * 0.5,
+            -j[1] * render[1] as f32 * 0.5,
+        ];
+        let result = path.upscaler.dispatch(
+            encoder,
+            picture,
+            &depth,
+            &path.motion,
+            &path.picture,
+            jitter,
+            render,
+            delta,
+            j[2] > 0.5 || path.fresh.replace(false),
+            self.sharpness,
+            near,
+            far,
+            fov_y,
+        );
+        if let Err(error) = result {
+            log::warn!(
+                "Horizon renderer: AMD FSR 3.1 failed on a shader pack ({error}); FSR 1 instead"
+            );
+            self.fsr_failed.set(true);
+            return false;
+        }
+        self.draw_onto(encoder, screen, &path.show, &self.copy, timing);
+        true
     }
 
     /// The Upscaler setting: which temporal upscaler rebuilds the world while TAA is on
@@ -607,11 +850,15 @@ impl Post {
 
     /// Makes FSR for this frame's sizes where it runs, and drops it where it doesn't.
     fn fit_fsr(&mut self, device: &wgpu::Device) {
-        let sizes = self
-            .target
-            .as_ref()
-            .and_then(|t| Some((t.size, t.taa.as_ref()?.size)))
-            .filter(|_| self.fsr_active());
+        let pack = self.pack_fsr;
+        let sizes = if pack {
+            self.target.as_ref().map(|t| (t.size, self.pack_output))
+        } else {
+            self.target
+                .as_ref()
+                .and_then(|t| Some((t.size, t.taa.as_ref()?.size)))
+                .filter(|_| self.fsr_active())
+        };
         let Some((render, output)) = sizes else {
             self.fsr = None;
             return;
@@ -619,9 +866,12 @@ impl Post {
         if self
             .fsr
             .as_ref()
-            .is_some_and(|f| f.render == render && f.output == output)
+            .is_some_and(|f| f.render == render && f.output == output && f.pack == pack)
         {
             return;
+        }
+        if pack {
+            self.fit_pack_depth(device, render);
         }
         // The old context's textures go first, as the world's own target's do.
         self.fsr = None;
@@ -636,6 +886,11 @@ impl Post {
         };
         let (Some(target), Some(motion)) = (&self.target, &self.fsr_motion) else {
             return;
+        };
+        // A pack's motion reads its own depth, turned into the engine's.
+        let depth = match &self.pack_depth {
+            Some(d) if pack => &d.view,
+            _ => &target.depth,
         };
         let picture = device
             .create_texture(&wgpu::TextureDescriptor {
@@ -656,11 +911,12 @@ impl Post {
         self.fsr = Some(FsrPath {
             render,
             output,
-            motion: motion.texture(device, render, &target.depth),
+            motion: motion.texture(device, render, depth),
             show: self.bind(device, &picture),
             picture,
             upscaler,
             fresh: Cell::new(true),
+            pack,
         });
     }
 
@@ -678,6 +934,7 @@ impl Post {
             return false;
         };
         if !self.fsr_active()
+            || path.pack
             || path.render != frame.render_size
             || path.output != frame.output_size
         {
@@ -816,6 +1073,16 @@ impl Post {
         view_proj: Mat4,
         camera: DVec3,
     ) -> Mat4 {
+        // A pack's picture goes from its render size to the window (FSR 1's way too),
+        // whatever of that is Resolution Scale's and what the Upscaling ratio's.
+        if self.pack_fsr_wanted() && !pack {
+            let (size, _) = self.sizes(window, true);
+            if size != window && size[0] <= window[0] && size[1] <= window[1] {
+                return self.pack_jitter(size, window, view_proj, camera);
+            }
+        }
+        self.pack_fsr = false;
+        self.pack_previous = None;
         self.taa_on = on && self.taa && self.taa_resources.is_some();
         self.jitter_on = self.taa_on || pack;
         if !self.jitter_on {

@@ -8864,7 +8864,11 @@ impl Renderer {
             )
             && !frame.title
             && frame.menu_blur.is_none()
-            && self.pack_post.as_ref().is_none_or(|p| p.1.is_none())
+            // A `shaders/` pack draws its picture onto frame generation's world instead of the
+            // frame (SDR only: its picture is in the frame's 8-bit format).
+            && self.pack_post.as_ref().is_none_or(|p| {
+                p.1.is_none() || (self.hdr.is_none() && frame_gen::classic_pack_allowed())
+            })
             && (self.executor.is_none() || frame_gen::native_pack_allowed())
             && (self.surface.is_none()
                 || self.config.usage.contains(wgpu::TextureUsages::COPY_DST));
@@ -8884,7 +8888,11 @@ impl Renderer {
                 } else if frame.menu_blur.is_some() {
                     None // Transient: the pause menu's blur.
                 } else if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
-                    Some("a shaders/ pack's own post passes")
+                    Some(if self.hdr.is_some() {
+                        "a shaders/ pack with HDR output"
+                    } else {
+                        "HORIZON_FRAMEGEN_PACK=0"
+                    })
                 } else if self.executor.is_some() && !frame_gen::native_pack_allowed() {
                     Some("HORIZON_FRAMEGEN_NATIVE_PACK=0")
                 } else if !(self.surface.is_none()
@@ -9160,6 +9168,9 @@ impl Renderer {
         ));
         // A pack that resolves its own world may still ask for TAA's offset (`[frame] jitter`).
         let pack_jitter = !frame.title && self.executor.is_some_and(|c| c.jitter);
+        // A `shaders/` pack's frame: with the Upscaler on FSR, FSR 3.1 rebuilds its picture.
+        self.world_post
+            .set_pack_frame(!frame.title && self.pack_post.as_ref().is_some_and(|p| p.1.is_some()));
         let jitter = self.world_post.jitter(
             [self.config.width, self.config.height],
             taa,
@@ -13178,23 +13189,24 @@ impl Renderer {
         // The motion of what moves on its own: drawn where the world's depth shows
         // it, before the world is resolved. TAA reprojects through it, frame
         // generation reads it.
-        let object_motion = if fg || self.world_post.taa_running() {
-            match scaled.as_ref().map(|(_, depth)| depth) {
-                Some(depth) => self.frame_gen.object_motion(
-                    &self.device,
-                    &self.queue,
-                    &mut encoder,
-                    self.world_post.size().unwrap_or(size),
-                    jittered,
-                    view_proj,
-                    camera_motion.unwrap_or(Mat4::IDENTITY) * view_proj,
-                    depth,
-                ),
-                None => None,
-            }
-        } else {
-            None
-        };
+        let object_motion =
+            if fg || self.world_post.taa_running() || self.world_post.pack_fsr_running() {
+                match scaled.as_ref().map(|(_, depth)| depth) {
+                    Some(depth) => self.frame_gen.object_motion(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        self.world_post.size().unwrap_or(size),
+                        jittered,
+                        view_proj,
+                        camera_motion.unwrap_or(Mat4::IDENTITY) * view_proj,
+                        depth,
+                    ),
+                    None => None,
+                }
+            } else {
+                None
+            };
         self.world_post
             .set_motion(&self.device, object_motion.as_ref());
         if let Some((color, depth)) = &scaled
@@ -13202,6 +13214,15 @@ impl Renderer {
             && let Some((dimension, Some(mut post))) = self.pack_post.take()
         {
             let size = self.world_post.size().unwrap_or([1, 1]);
+            // With frame generation, the pack draws onto its world, which the made frames are
+            // interpolated from and the real frame shows.
+            let pack_screen = match &fg_frames {
+                Some(_) => {
+                    self.frame_gen
+                        .world(&self.device, &self.config, self.output.frame.format)
+                }
+                None => view_target.clone(),
+            };
             let weather = match &self.hud.atlas_texture {
                 Some(atlas) if pack_draws_weather => self
                     .pack_weather
@@ -13326,6 +13347,12 @@ impl Renderer {
                 count: outline_edges as u32 * if frame.outline_high_contrast { 2 } else { 1 },
             }));
             post.set_upscale_sharpness(self.world_post.sharpness());
+            // FSR 3.1 under the pack: its projection takes FSR's jitter, and its smaller
+            // picture is left for FSR to rebuild below.
+            let pack_fsr = self.world_post.pack_fsr_running();
+            post.set_jitter(self.world_post.pack_jitter_clip());
+            post.set_defer_upscale(pack_fsr);
+            let window = [self.config.width, self.config.height];
             post.set_clouds(pack_draws_clouds.then(|| pack_post::Clouds {
                 vertices: self.cloud_buffer.clone(),
                 group: self.cloud_group.clone(),
@@ -13338,14 +13365,46 @@ impl Renderer {
                 &mut encoder,
                 color,
                 depth,
-                &view_target,
+                &pack_screen,
                 frame,
                 &frame.pack,
                 size,
-                [self.config.width, self.config.height],
+                window,
                 pages,
                 &mut terrain,
             );
+            // The pack's picture to the window through FSR 3.1, or FSR 1 where that fails.
+            if drawn
+                && pack_fsr
+                && let Some((picture, pack_depth)) = post.deferred()
+                && !self.world_post.finish_pack_fsr(
+                    &self.device,
+                    &mut self.uploads,
+                    &mut encoder,
+                    &pack_screen,
+                    &picture,
+                    &pack_depth,
+                    self.own_timing.as_mut(),
+                )
+            {
+                post.upscale_final(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    &pack_screen,
+                    size,
+                    window,
+                );
+            }
+            // Frame generation reads the pack's depth, which holds its terrain, in the
+            // engine's convention.
+            let pack_depth = (drawn && fg_frames.is_some())
+                .then(|| post.depth())
+                .flatten()
+                .map(|d| {
+                    self.world_post
+                        .convert_pack_depth(&self.device, &mut encoder, &d)
+                });
             // Keep the capacity, not the buffers: a page the arena frees must not stay alive
             // here until the next shader-pack frame (or forever once the pack is off).
             self.pack_pages.clear();
@@ -13360,6 +13419,34 @@ impl Renderer {
                     fg_frames,
                     backstop,
                 ));
+            }
+            if let (Some((_, generated)), Some(pack_depth)) = (&fg_frames, pack_depth) {
+                let camera = frame_gen::Camera {
+                    depth: pack_depth,
+                    render_size: size,
+                    jitter: self.world_post.jitter_pixels(),
+                    reproject: camera_motion,
+                    near: NEAR_PLANE,
+                    far: frame.depth_far,
+                    fov_y: frame.fov_degrees.to_radians(),
+                };
+                let overlay = Overlay {
+                    hand_quads: hand_quads * u32::from(!pack_draws_hand),
+                    first_hand_vertex: made_hand_vertex,
+                    crosshair,
+                    first_crosshair: debug_depth + debug_top,
+                    world_depth: false,
+                    msaa_depth: false,
+                    real: false,
+                    hand_drawn: !pack_draws_hand,
+                    hand_view_proj,
+                };
+                let onto = (&view_target, &target_texture, generated);
+                let motion = object_motion
+                    .as_ref()
+                    .expect("track_entities() ran this frame");
+                fg_made =
+                    self.draw_generated(&mut encoder, frame, &camera, &overlay, onto, motion, true);
             }
         } else if let Some((color, depth)) = &scaled
             && native_post
@@ -13450,7 +13537,8 @@ impl Renderer {
             let motion = object_motion
                 .as_ref()
                 .expect("track_entities() ran this frame");
-            fg_made = self.draw_generated(&mut encoder, frame, &camera, &overlay, onto, motion);
+            fg_made =
+                self.draw_generated(&mut encoder, frame, &camera, &overlay, onto, motion, false);
         } else if scaled.is_some() {
             self.world_post.finish(
                 &mut self.uploads,

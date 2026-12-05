@@ -57,6 +57,8 @@ fn os_limit() -> Option<&'static str> {
 pub enum Page {
     General,
     Quality,
+    /// Resolution, upscaling and frame generation, with or without a shader pack.
+    Technologies,
     Performance,
     /// Shader packs, either kind (`shader_pack_list`), and what they cost.
     Shaders,
@@ -66,9 +68,10 @@ pub enum Page {
     Benchmark,
 }
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 8] = [
         Page::General,
         Page::Quality,
+        Page::Technologies,
         Page::Performance,
         Page::Shaders,
         Page::Advanced,
@@ -79,6 +82,7 @@ impl Page {
         match self {
             Page::General => "General",
             Page::Quality => "Quality",
+            Page::Technologies => "Technologies",
             Page::Performance => "Performance",
             Page::Shaders => "Shaders",
             Page::Advanced => "Advanced",
@@ -90,7 +94,10 @@ impl Page {
     pub fn about(self) -> &'static str {
         match self {
             Page::General => "How far you see, the window and the HUD.",
-            Page::Quality => "The sky and weather, lighting, textures and the image.",
+            Page::Quality => "The sky and weather, lighting, textures and screenshots.",
+            Page::Technologies => {
+                "Resolution, upscaling (TAA, FSR) and frame generation, with shader packs too."
+            }
             Page::Performance => "Chunk loading, culling and power use.",
             Page::Shaders => "Shader packs, Horizon's and shaders/ folder ones, and their options.",
             Page::Advanced => "How frames reach the screen, and the performance overlay.",
@@ -402,6 +409,19 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                 ),
                 (
                     "Image",
+                    vec![h(
+                        H::ScreenshotQuality,
+                        None,
+                        "F2 screenshots at this many times the game's resolution. Higher takes longer.",
+                    )],
+                ),
+            ],
+        ),
+        (
+            Page::Technologies,
+            vec![
+                (
+                    "Resolution",
                     vec![
                         h(
                             H::ResolutionScale,
@@ -418,6 +438,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Low,
                             "The frame rate Dynamic Resolution keeps.",
                         ),
+                    ],
+                ),
+                (
+                    "Upscaling",
+                    vec![
                         h(
                             H::Antialiasing,
                             Medium,
@@ -426,29 +451,27 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::Upscaling,
                             High,
-                            "Renders the world smaller and rebuilds it with TAA. Faster, softer.",
+                            "Renders smaller and rebuilds it: TAA or FSR, packs too. Faster, softer.",
                         ),
                         h(
                             H::Upscaler,
                             Medium,
-                            "TAA or AMD FSR 3.1 rebuilds the world. FSR: sharper in motion, more GPU.",
+                            "TAA or AMD FSR 3.1 rebuilds the world, packs too. FSR: sharper, more GPU.",
                         ),
                         h(
                             H::UpscalingSharpness,
                             Low,
                             "Sharpens the upscaled picture. Higher: crisper edges, more shimmer.",
                         ),
-                        h(
-                            H::ScreenshotQuality,
-                            None,
-                            "F2 screenshots at this many times the game's resolution. Higher takes longer.",
-                        ),
-                        h(
-                            H::FrameGeneration,
-                            Medium,
-                            "Shows a made-up frame between each two real ones: smoother, a little more lag.",
-                        ),
                     ],
+                ),
+                (
+                    "Frame Generation",
+                    vec![h(
+                        H::FrameGeneration,
+                        Medium,
+                        "Shows a made-up frame between each two real ones: smoother, a little more lag.",
+                    )],
                 ),
             ],
         ),
@@ -1479,10 +1502,12 @@ impl Item {
     }
 }
 
-/// Whether a setting is on the screen now: Upscaling only while TAA is, which does it.
+/// Whether a setting is on the screen now: the Upscaler only while TAA is, which picking an
+/// Upscaling ratio turns on. Upscaling itself is always there: under a `shaders/` pack it
+/// sizes the pack's picture whatever the anti-aliasing (FSR 1 or FSR 3.1 rebuild it).
 fn shown(item: Item, s: &Settings) -> bool {
     match item {
-        Item::Horizon(H::Upscaling | H::Upscaler) => s.horizon.taa,
+        Item::Horizon(H::Upscaler) => s.horizon.taa,
         Item::Extra(crate::extras::Item::Fullbright) => !s.fullbright_held,
         _ => true,
     }
@@ -1849,15 +1874,11 @@ mod tests {
             );
             ui.listed(s, SIZE)
         };
-        // Upscaling shows only with TAA, off by default.
+        // The Upscaler shows only with TAA, off by default.
         let on = |page| -> Vec<(Page, Item)> {
             items()
                 .into_iter()
-                .filter(|(p, i)| {
-                    *p == page
-                        && *i != Item::Horizon(H::Upscaling)
-                        && *i != Item::Horizon(H::Upscaler)
-                })
+                .filter(|(p, i)| *p == page && *i != Item::Horizon(H::Upscaler))
                 .collect()
         };
         assert_eq!(settings(&mut ui, &s), on(Page::General));
@@ -2519,10 +2540,11 @@ mod tests {
         assert_eq!(s.horizon.upscaling, Upscaling::Native);
         assert_eq!(item.label(&s, &NONE).plain(), "Anti-aliasing: Off");
 
-        // The Upscaling row is only on the screen while TAA is on.
-        assert!(!shown(upscaling, &s));
-        s.horizon.taa = true;
+        // The Upscaling row is always on the screen, the Upscaler only while TAA is on.
         assert!(shown(upscaling, &s));
+        assert!(!shown(Item::Horizon(H::Upscaler), &s));
+        s.horizon.taa = true;
+        assert!(shown(Item::Horizon(H::Upscaler), &s));
     }
 
     #[test]
