@@ -1,0 +1,3 @@
+cargo clippy --profile fast --locked -p horizon-shaders -p horizon-client-render --all-targets -- -D warnings 2>&1 | grep -E "^(warning|error)|^\s+-->" | head -60; test ${PIPESTATUS[0]} -eq 0
+cargo clippy --profile fast --locked -p horizon-client --all-targets 2>&1 | grep -E "^(warning|error)|^\s+-->" | head -30; test ${PIPESTATUS[0]} -eq 0
+cargo test --profile fast --locked -p horizon-client-render --lib -- shadow graphics_ui graphics:: executor gfx::tests 2>&1 | grep -E "^test .*FAILED|panicked|test result|^error" | head -40; test ${PIPESTATUS[0]} -eq 0

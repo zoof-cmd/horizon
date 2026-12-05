@@ -1024,5 +1024,9 @@
   "horizon.options.impulse_triggers": "Импульсные курки",
   "A tick when you break a block and a short buzz when you split a stack, as in Bedrock.": "Когда вы разрушаете блок, он вибрирует, и стопка коротко вибрирует при разделении, как в Bedrock.",
   "An Xbox One controller's triggers buzz with its handles.": "Курки контроллера Xbox One вибрируют вместе с его рукоятками.",
-  "horizon.developer_offline.single_player": "Offline developer session: single-player only."
+  "horizon.developer_offline.single_player": "Offline developer session: single-player only.",
+  "Shadow Quality": "Качество теней",
+  "Max Shadow Distance": "Макс. дальность теней",
+  "Shadow map size vs the pack's. Lower: faster, softer shadows. 1x by default.": "Размер карты теней относительно пака. Меньше — быстрее, тени мягче. По умолчанию 1x.",
+  "How far terrain casts pack shadows, in chunks. Lower: faster. 32 by default.": "Как далеко рельеф отбрасывает тени пака, в чанках. Меньше — быстрее. По умолчанию 32."
 }
