@@ -7318,6 +7318,15 @@ impl Renderer {
         }
         self.frame_gen.on = on;
     }
+    /// The Upscaler setting: AMD FSR 3.1 (`fsr`) or Horizon's TAA rebuilds the world while
+    /// TAA is on. FSR falls back to TAA where the device can't run it (logged once).
+    pub fn set_fsr_upscaler(&mut self, fsr: bool) {
+        self.world_post.set_upscaler(if fsr {
+            world_post::UpscalerKind::Fsr
+        } else {
+            world_post::UpscalerKind::Taa
+        });
+    }
     /// `upscale`: output pixels per rendered pixel, for TAA to rebuild (1: native).
     /// `sharpness`: how much TAA's upscaled picture is sharpened, 0..=1.
     pub fn set_world_post(

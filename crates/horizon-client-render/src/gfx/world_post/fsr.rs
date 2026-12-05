@@ -496,7 +496,7 @@ mod tests {
             &object_group,
             &target,
         );
-        uploads.finish(&mut encoder);
+        uploads.finish(&encoder);
         encoder.copy_texture_to_buffer(
             target.texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
