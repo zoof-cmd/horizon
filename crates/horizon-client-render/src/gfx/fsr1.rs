@@ -1,17 +1,17 @@
 // This file is part of the FidelityFX SDK.
-// 
+//
 // Copyright (C) 2021 Advanced Micro Devices, Inc.
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files(the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and /or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions :
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -23,13 +23,9 @@
 //! AMD FidelityFX Super Resolution 1 (FSR 1) — Edge Adaptive Spatial Upsampling (EASU)
 //! + Robust Contrast Adaptive Sharpening (RCAS). FP32 port of `ffx_fsr1.h` (MIT).
 //!
-//! As in `ffx_fsr1.h`:
-//! - `FsrEasuCon` computes four `vec4` constants on the CPU from the input/output sizes.
-//! - `FsrEasuF` runs the 12-tap edge-adaptive Lanczos filter in one fragment shader.
-//! - `FsrRcasCon` computes the sharpness constant from stops.
-//! - `FsrRcasF` runs the 5-tap contrast-adaptive sharpening filter.
-//! The port differs only where WGSL needs it: textureSample instead of gather4,
-//! constants passed as uniforms, and a fullscreen triangle vertex shader.
+//! As in `ffx_fsr1.h`, `FsrEasuCon` and `FsrRcasCon` compute the constants on the CPU
+//! (`easu_constants`, `rcas_constant`), and `fsr1.wgsl` runs `FsrEasuF` and `FsrRcasF` as two
+//! fullscreen passes. What differs from AMD's code, and why, is at the top of `fsr1.wgsl`.
 
 use std::num::NonZeroU64;
 
@@ -64,15 +60,33 @@ struct Pipelines {
 }
 
 pub struct Fsr1 {
+    /// EASU's output: the window's format without sRGB encoding, so RCAS reads the values EASU
+    /// wrote, perceptual ones.
     format: wgpu::TextureFormat,
+    /// RCAS writes an sRGB view: it turns its perceptual result linear for the hardware to
+    /// encode again.
+    decode: bool,
     pipelines: Pipelines,
     device: wgpu::Device,
     queue: wgpu::Queue,
 }
 
 impl Fsr1 {
-    /// Creates the FSR 1 upscaler for `format` (the colour target format the pack's `final` writes to).
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+    /// Whether FSR 1 can upscale onto a target of `format`: 8 and 10 bits a channel, where the
+    /// values are a picture's 0..1 (sRGB encoded or not). A float target holds light beyond 1,
+    /// which RCAS's limiter does not expect.
+    pub fn supports(format: wgpu::TextureFormat) -> bool {
+        use wgpu::TextureFormat as F;
+        matches!(
+            format.remove_srgb_suffix(),
+            F::Rgba8Unorm | F::Bgra8Unorm | F::Rgb10a2Unorm
+        )
+    }
+
+    /// The FSR 1 upscaler onto `output`, the format of the target RCAS draws: the input is
+    /// read, and EASU's result kept, in it without sRGB encoding (`upscale`).
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, output: wgpu::TextureFormat) -> Self {
+        let format = output.remove_srgb_suffix();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("FSR 1"),
             source: wgpu::ShaderSource::Wgsl(include_str!("fsr1.wgsl").into()),
@@ -103,7 +117,9 @@ impl Fsr1 {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(std::mem::size_of::<EasuConstants>() as u64),
+                        min_binding_size: NonZeroU64::new(
+                            std::mem::size_of::<EasuConstants>() as u64
+                        ),
                     },
                     count: None,
                 },
@@ -113,7 +129,9 @@ impl Fsr1 {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(std::mem::size_of::<RcasConstants>() as u64),
+                        min_binding_size: NonZeroU64::new(
+                            std::mem::size_of::<RcasConstants>() as u64
+                        ),
                     },
                     count: None,
                 },
@@ -169,7 +187,7 @@ impl Fsr1 {
                 entry_point: Some("fs_rcas"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format,
+                    format: output,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -200,6 +218,7 @@ impl Fsr1 {
 
         Self {
             format,
+            decode: output.is_srgb(),
             pipelines: Pipelines {
                 easu,
                 rcas,
@@ -240,28 +259,13 @@ impl Fsr1 {
         ];
 
         // con1: viewport pixel to normalized image space, gather offsets
-        let con1 = [
-            1.0 / isx,
-            1.0 / isy,
-            1.0 / isx,
-            -1.0 / isy,
-        ];
+        let con1 = [1.0 / isx, 1.0 / isy, 1.0 / isx, -1.0 / isy];
 
         // con2: gather offsets from (0)
-        let con2 = [
-            -1.0 / isx,
-            2.0 / isy,
-            1.0 / isx,
-            2.0 / isy,
-        ];
+        let con2 = [-1.0 / isx, 2.0 / isy, 1.0 / isx, 2.0 / isy];
 
         // con3: gather offsets from (0)
-        let con3 = [
-            0.0,
-            4.0 / isy,
-            0.0,
-            0.0,
-        ];
+        let con3 = [0.0, 4.0 / isy, 0.0, 0.0];
 
         [con0, con1, con2, con3]
     }
@@ -280,10 +284,9 @@ impl Fsr1 {
     /// `sharpness` is Upscaling Sharpness, 0..=1 (`rcas_constant`).
     /// The intermediate texture (EASU output) is recreated when `output_size` changes.
     ///
-    /// **Gamma handling**: EASU must filter gamma-encoded (perceptual) values per AMD's recommendation.
-    /// If `input` is an sRGB view (e.g. `Rgba8UnormSrgb`), the caller must provide a non-sRGB view
-    /// (e.g. `Rgba8Unorm`) so the filter sees perceptual values. The `format` passed to `new()`
-    /// should match the view format used here.
+    /// Both filters work on perceptual (sRGB-encoded) values, as AMD asks: `input` must be a
+    /// view without sRGB decoding (of an sRGB texture: its `remove_srgb_suffix` view), and
+    /// `output` a view of the format `new` was given.
     pub fn upscale(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -306,7 +309,8 @@ impl Fsr1 {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: self.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             self.pipelines.intermediate_texture = Some(intermediate);
@@ -332,13 +336,26 @@ impl Fsr1 {
             con2: Self::easu_constants(input_size, input_size, output_size)[2],
             con3: Self::easu_constants(input_size, input_size, output_size)[3],
         };
-        self.queue.write_buffer(&self.pipelines.easu_constants_buffer, 0, bytemuck::cast_slice(&[easu_const]));
+        self.queue.write_buffer(
+            &self.pipelines.easu_constants_buffer,
+            0,
+            bytemuck::cast_slice(&[easu_const]),
+        );
 
         // RCAS constant.
         let rcas_const = RcasConstants {
-            con: [Self::rcas_constant(sharpness), 0.0, 0.0, 0.0],
+            con: [
+                Self::rcas_constant(sharpness),
+                if self.decode { 1.0 } else { 0.0 },
+                0.0,
+                0.0,
+            ],
         };
-        self.queue.write_buffer(&self.pipelines.rcas_constants_buffer, 0, bytemuck::cast_slice(&[rcas_const]));
+        self.queue.write_buffer(
+            &self.pipelines.rcas_constants_buffer,
+            0,
+            bytemuck::cast_slice(&[rcas_const]),
+        );
 
         // EASU pass: input -> intermediate.
         {
@@ -448,8 +465,14 @@ mod tests {
         // 1920x1080 to 3840x2160, as `FsrEasuCon` gives them.
         let con = Fsr1::easu_constants([1920, 1080], [1920, 1080], [3840, 2160]);
         assert_eq!(con[0], [0.5, 0.5, -0.25, -0.25]);
-        assert_eq!(con[1], [1.0 / 1920.0, 1.0 / 1080.0, 1.0 / 1920.0, -1.0 / 1080.0]);
-        assert_eq!(con[2], [-1.0 / 1920.0, 2.0 / 1080.0, 1.0 / 1920.0, 2.0 / 1080.0]);
+        assert_eq!(
+            con[1],
+            [1.0 / 1920.0, 1.0 / 1080.0, 1.0 / 1920.0, -1.0 / 1080.0]
+        );
+        assert_eq!(
+            con[2],
+            [-1.0 / 1920.0, 2.0 / 1080.0, 1.0 / 1920.0, 2.0 / 1080.0]
+        );
         assert_eq!(con[3], [0.0, 4.0 / 1080.0, 0.0, 0.0]);
     }
 
@@ -477,7 +500,11 @@ mod tests {
         let texture = |size: [u32; 2], usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("FSR 1 test"),
-                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -486,7 +513,10 @@ mod tests {
                 view_formats: &[],
             })
         };
-        let input = texture(size, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let input = texture(
+            size,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
         let data: Vec<u8> = (0..size[1])
             .flat_map(|y| (0..size[0]).map(move |x| (x, y)))
             .flat_map(|(x, y)| {
@@ -497,10 +527,17 @@ mod tests {
         queue.write_texture(
             input.as_image_copy(),
             &data,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * 4), rows_per_image: None },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size[0] * 4),
+                rows_per_image: None,
+            },
             input.size(),
         );
-        let output = texture(out, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let output = texture(
+            out,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
         let mut fsr1 = Fsr1::new(&device, &queue, format);
         let mut encoder = device.create_command_encoder(&Default::default());
         fsr1.upscale(
@@ -522,7 +559,11 @@ mod tests {
             output.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
             },
             output.size(),
         );
@@ -532,7 +573,11 @@ mod tests {
         let mapped = staging.slice(..).get_mapped_range().unwrap();
         let red = mapped
             .chunks(row as usize)
-            .flat_map(|r| r[..(out[0] * 4) as usize].chunks(4).map(|p| f32::from(p[0]) / 255.0))
+            .flat_map(|r| {
+                r[..(out[0] * 4) as usize]
+                    .chunks(4)
+                    .map(|p| f32::from(p[0]) / 255.0)
+            })
             .collect();
         Some(red)
     }
@@ -545,7 +590,10 @@ mod tests {
             let Some(red) = upscale([256, 144], out, sharpness, |_, _| 128) else {
                 return;
             };
-            let worst = red.iter().map(|v| (v - 128.0 / 255.0).abs()).fold(0.0, f32::max);
+            let worst = red
+                .iter()
+                .map(|v| (v - 128.0 / 255.0).abs())
+                .fold(0.0, f32::max);
             assert!(worst <= 1.0 / 255.0, "{out:?}: off by {worst}");
         }
     }
@@ -556,15 +604,22 @@ mod tests {
         // Black on the left half, white on the right, upscaled 2x without RCAS's
         // sharpening's help (sharpness 0, two stops less) and with it (1).
         for sharpness in [0.0, 1.0] {
-            let Some(red) = upscale([64, 16], [128, 32], sharpness, |x, _| if x < 32 { 0 } else { 255 })
-            else {
+            let Some(red) = upscale(
+                [64, 16],
+                [128, 32],
+                sharpness,
+                |x, _| if x < 32 { 0 } else { 255 },
+            ) else {
                 return;
             };
             let row = &red[16 * 128..17 * 128];
             // How much grey the edge has: bilinear gives the two pixels either side
             // of it 0.25 and 0.75, a blur of 0.5 in all.
             let blur: f32 = row.iter().map(|v| v.min(1.0 - v)).sum();
-            assert!(blur < 0.45, "sharpness {sharpness}: blur {blur}, row {row:?}");
+            assert!(
+                blur < 0.45,
+                "sharpness {sharpness}: blur {blur}, row {row:?}"
+            );
             // EASU's deringing and RCAS's limiter keep every value within 0..1 and
             // the flat sides flat.
             for (x, v) in row.iter().enumerate() {
@@ -575,7 +630,10 @@ mod tests {
                 }
             }
             // And it goes one way only, from black to white.
-            assert!(row.windows(2).all(|w| w[1] >= w[0]), "sharpness {sharpness}: {row:?}");
+            assert!(
+                row.windows(2).all(|w| w[1] >= w[0]),
+                "sharpness {sharpness}: {row:?}"
+            );
         }
     }
 }

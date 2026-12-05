@@ -45,7 +45,8 @@ struct EasuConstants {
 }
 
 struct RcasConstants {
-    // x: the sharpening amount, exp2(-stops) (`FsrRcasCon`): 1 the sharpest.
+    // x: the sharpening amount, exp2(-stops) (`FsrRcasCon`): 1 the sharpest. y: 1 where
+    // the output is an sRGB view (`fs_rcas`).
     con: vec4<f32>,
 }
 
@@ -211,6 +212,11 @@ fn fs_easu(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(min(max4, max(min4, aC / aW)), 1.0);
 }
 
+// The sRGB transfer function's inverse.
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
 // AMD's limit on RCAS's negative lobe: 0.25 - 1/16.
 const RCAS_LIMIT: f32 = 0.25 - 1.0 / 16.0;
 
@@ -249,5 +255,10 @@ fn fs_rcas(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     lobe *= nz;
     // Resolve.
     let pix = (lobe * (b + d + h + f) + e) / (4.0 * lobe + 1.0);
+    // Onto an sRGB view, the hardware encodes what is written: the perceptual result is
+    // decoded so it lands as computed.
+    if rcas_const.con.y > 0.5 {
+        return vec4<f32>(srgb_to_linear(clamp(pix, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
+    }
     return vec4<f32>(pix, 1.0);
 }
