@@ -8,6 +8,9 @@
 //! vectors are the camera's, so what moves on its own leans on the neighbourhood
 //! clamp alone.
 
+#[allow(dead_code)]
+mod fsr;
+
 use glam::{DMat4, DVec3, Mat4, Vec2};
 
 /// The least a world is scaled to when memory runs out.
