@@ -40,6 +40,16 @@ pub(super) fn generated_only() -> bool {
     debug().is_some()
 }
 
+/// `HORIZON_FRAMEGEN_LIGHT=1`: the optical flow at half size from the start; `0`: never
+/// (`FrameGen::light`). Unset, it goes to half size when made frames cost too much.
+fn light_override() -> Option<bool> {
+    match std::env::var("HORIZON_FRAMEGEN_LIGHT").as_deref() {
+        Ok("1") => Some(true),
+        Ok("0") => Some(false),
+        _ => None,
+    }
+}
+
 fn debug() -> Option<&'static str> {
     static DEBUG: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     DEBUG
@@ -101,6 +111,23 @@ pub struct FrameGen {
     /// hand its pair over), and the last frame's.
     blocked: Duration,
     last_blocked: Duration,
+    /// The GPU time of the made frame's passes (optical flow and interpolation), from
+    /// timestamps read back a few frames late; `None` until one arrives or without
+    /// timestamp queries. `cost_timer` is made on the first made frame.
+    cost: Option<Duration>,
+    /// The whole frame's GPU time (the renderer's `gpu_times`), the last that arrived.
+    frame_gpu: Option<Duration>,
+    cost_timer: Option<super::timing::GpuTimer>,
+    cost_timer_tried: bool,
+    /// The optical flow runs at half the display's size on a side (`OpticalFlow::new`'s
+    /// `half`): about a quarter less GPU time for each made frame (an RX 580 at 1080p,
+    /// 5.1 ms to 4.0), the flow's vectors coarser. Made frames that cost more than they
+    /// give (`Worth::too_costly`) go light first and stop only if they still do.
+    light: bool,
+    /// The flow is to be made again at half size, in the next `generate`.
+    go_light: bool,
+    /// Timings still on their way back from before the flow went light, to be ignored.
+    stale_samples: u32,
 }
 
 /// Whether made frames are worth their cost: each real frame shows two, so a real frame
@@ -114,9 +141,21 @@ pub struct FrameGen {
 /// time (without its waits on the present thread) tells it; a GPU-bound frame waits there
 /// too and looks cheap, so when that turns made frames off wrongly the renderer's time is
 /// not trusted for a while, longer each time.
+///
+/// Made frames also have to be cheap next to the real one: on a GPU that is already the
+/// bottleneck (integrated graphics) their passes take the real frames' time, so fewer
+/// real frames are drawn and each waits longer, more lag for no more motion. With their
+/// GPU time known (`cost`), while the GPU is the bottleneck (the frame's GPU time is
+/// `GPU_BOUND` of the time between real frames or more), they stop when it exceeds
+/// `COST_OFF` of the real frame's own GPU time. They come back when they would fit in
+/// the GPU's idle time, or cost under `COST_ON` of a real frame without them. A frame
+/// held back by the CPU or a frame cap has the GPU idle: made frames cost it nothing.
 #[derive(Clone, Copy, Debug)]
 struct Worth {
     making: bool,
+    /// Made frames cost more than they give (`COST_OFF`), since `costly_since`.
+    too_costly: bool,
+    costly_since: Option<Instant>,
     since: Option<Instant>,
     frames: u32,
     interval: Duration,
@@ -130,10 +169,22 @@ struct Worth {
 impl Worth {
     const WINDOW: Duration = Duration::from_millis(500);
     const FIRST_BACKOFF: Duration = Duration::from_secs(5);
+    /// Made frames stop when their passes take more than this share of the real frame's
+    /// own time: the real frame rate would fall by a third or more.
+    const COST_OFF: f32 = 0.5;
+    /// And come back when they would take less than this share of a real frame.
+    const COST_ON: f32 = 0.35;
+    /// The least time they stay off, so that a frame time near the line does not flicker.
+    const COST_HOLD: Duration = Duration::from_secs(2);
+    /// The GPU is the bottleneck when the frame's GPU time is this share of the time
+    /// between real frames or more.
+    const GPU_BOUND: f32 = 0.85;
 
     fn new() -> Self {
         Self {
             making: false,
+            too_costly: false,
+            costly_since: None,
             since: None,
             frames: 0,
             interval: Duration::ZERO,
@@ -144,30 +195,78 @@ impl Worth {
         }
     }
 
-    /// One real frame: its `interval` from the last, the renderer's `busy` part of it, and the
-    /// display's `refresh` period (`None`: unknown, made frames always). Returns `making`.
+    /// One real frame: its `interval` from the last, the renderer's `busy` part of it, the
+    /// display's `refresh` period (`None`: unknown, made frames unless too costly), and the
+    /// GPU's time: the whole frame's (`gpu`) and the made frame's passes' (`cost`), `None`
+    /// when unknown. Returns whether to make one.
     fn frame(
         &mut self,
         now: Instant,
         interval: Duration,
         busy: Duration,
         refresh: Option<Duration>,
+        (gpu, cost): (Option<Duration>, Option<Duration>),
     ) -> bool {
-        let Some(refresh) = refresh.filter(|r| !r.is_zero()) else {
-            self.making = true;
-            return true;
-        };
+        let refresh = refresh.filter(|r| !r.is_zero());
         let since = *self.since.get_or_insert(now);
         self.frames += 1;
         self.interval += interval;
         self.busy += busy;
-        if now - since < Self::WINDOW {
-            return self.making;
+        if now - since >= Self::WINDOW {
+            let interval = self.interval / self.frames;
+            let busy = self.busy / self.frames;
+            (self.since, self.frames) = (Some(now), 0);
+            (self.interval, self.busy) = (Duration::ZERO, Duration::ZERO);
+            self.weigh_cost(now, interval, gpu, cost);
+            if let Some(refresh) = refresh {
+                self.fit(now, interval, busy, refresh);
+            }
         }
-        let interval = self.interval / self.frames;
-        let busy = self.busy / self.frames;
-        (self.since, self.frames) = (Some(now), 0);
-        (self.interval, self.busy) = (Duration::ZERO, Duration::ZERO);
+        if refresh.is_none() {
+            self.making = true;
+        }
+        self.wants()
+    }
+
+    /// Whether made frames are wanted now.
+    fn wants(&self) -> bool {
+        self.making && !self.too_costly
+    }
+
+    /// `too_costly` from the mean real frame `interval`, the frame's `gpu` time (with made
+    /// frames, their passes are part of both) and the made frame's GPU `cost`. Without the
+    /// frame's GPU time the interval stands for it.
+    fn weigh_cost(
+        &mut self,
+        now: Instant,
+        interval: Duration,
+        gpu: Option<Duration>,
+        cost: Option<Duration>,
+    ) {
+        let Some(cost) = cost else {
+            return;
+        };
+        let gpu = gpu.unwrap_or(interval);
+        let bound = gpu >= interval.mul_f32(Self::GPU_BOUND);
+        if !self.too_costly {
+            let own = gpu.saturating_sub(cost);
+            if bound && cost > own.mul_f32(Self::COST_OFF) {
+                self.too_costly = true;
+                self.costly_since = Some(now);
+            }
+        } else if self
+            .costly_since
+            .is_none_or(|since| now - since >= Self::COST_HOLD)
+        {
+            let idle = gpu + cost <= interval.mul_f32(Self::GPU_BOUND);
+            if idle || cost <= interval.mul_f32(Self::COST_ON) {
+                self.too_costly = false;
+            }
+        }
+    }
+
+    /// `making` from whether two frames fit in a real one at the display's `refresh`.
+    fn fit(&mut self, now: Instant, interval: Duration, busy: Duration, refresh: Duration) {
         let pair = refresh * 2;
         if self.making {
             let trusted = self.distrust_until.is_none_or(|until| now >= until);
@@ -188,7 +287,6 @@ impl Worth {
             self.off_by_busy = false;
             self.backoff = Self::FIRST_BACKOFF;
         }
-        self.making
     }
 }
 
@@ -250,6 +348,13 @@ impl FrameGen {
             worth: Worth::new(),
             blocked: Duration::ZERO,
             last_blocked: Duration::ZERO,
+            cost: None,
+            frame_gpu: None,
+            cost_timer: None,
+            cost_timer_tried: false,
+            light: light_override() == Some(true),
+            go_light: false,
+            stale_samples: 0,
         }
     }
 
@@ -429,13 +534,15 @@ impl FrameGen {
                 })
                 .create_view(&Default::default());
             let interpolation = interpolation::Interpolation::new(device, size);
+            // The made frame's cost goes with the screen's size.
+            self.cost = None;
             let present = super::world_post::Post::new(device, config.format);
             let present_world = present.bind(device, &world);
             let present_output = present.bind(device, interpolation.output());
             self.gpu = Some(Gpu {
                 size,
                 format,
-                flow: optical_flow::OpticalFlow::new(device, size),
+                flow: optical_flow::OpticalFlow::new(device, size, self.light),
                 present,
                 present_world,
                 present_output,
@@ -477,13 +584,47 @@ impl FrameGen {
         camera: &Camera,
         peak: Option<f32>,
     ) -> bool {
+        // The made frames' GPU time, as it arrives.
+        if let Some(timer) = &mut self.cost_timer {
+            let mut samples = Vec::new();
+            timer.collect(device, &mut samples);
+            if self.stale_samples > 0 {
+                self.stale_samples -= 1;
+                samples.clear();
+            }
+            for ms in samples {
+                let sample = Duration::from_secs_f32(ms.max(0.0) / 1000.0);
+                self.cost = Some(match self.cost {
+                    Some(cost) => cost.mul_f32(0.8) + sample.mul_f32(0.2),
+                    None => sample,
+                });
+            }
+        }
         let gpu = self.gpu.as_mut().expect("world() ran this frame");
-        // Real frames too fast for a made one each (`Worth`): none, and the next one made
-        // starts again, its history stale.
+        if std::mem::take(&mut self.go_light) {
+            gpu.flow = optical_flow::OpticalFlow::new(device, gpu.size, true);
+            gpu.reset = true;
+        }
+        // Real frames too fast for a made one each, or made frames too costly (`Worth`):
+        // none, and the next one made starts again, its history stale.
         let refresh = self.presenter.as_ref().and_then(|p| p.refresh);
-        if refresh.is_some() && !self.worth.making && !generated_only() {
+        let wanted = if refresh.is_some() {
+            self.worth.wants()
+        } else {
+            !self.worth.too_costly
+        };
+        if !wanted && !generated_only() {
             gpu.reset = true;
             return false;
+        }
+        // The made frame's passes are timed: the object motion, the optical flow and the
+        // interpolation.
+        if !self.cost_timer_tried {
+            self.cost_timer_tried = true;
+            self.cost_timer = super::timing::GpuTimer::new(device, queue);
+        }
+        if let Some(timer) = &mut self.cost_timer {
+            timer.begin(encoder);
         }
         let reset = gpu.reset || camera.reproject.is_none();
         let reproject = camera.reproject.unwrap_or(Mat4::IDENTITY);
@@ -518,9 +659,13 @@ impl FrameGen {
                 fov_y: camera.fov_y,
                 reset,
                 flow_vectors: gpu.flow.vectors(),
+                flow_size: gpu.flow.size(),
                 scene_change: gpu.flow.scene_change(),
             },
         );
+        if let Some(timer) = &mut self.cost_timer {
+            timer.end(device, encoder, (&gpu.world, gpu.format));
+        }
         gpu.reset = false;
         if debug() == Some("motion") {
             let group = gpu.present.bind(device, &object_motion);
@@ -546,7 +691,21 @@ impl FrameGen {
 
     /// Hand this frame's pair to the present thread, after the frame's submission: the
     /// made frame (when `made`) goes first.
-    pub fn present(&mut self, real: wgpu::Texture, generated: wgpu::Texture, made: bool) {
+    /// `frame_gpu`: the GPU time of a recent frame, in ms, when one arrived.
+    pub fn present(
+        &mut self,
+        queue: &wgpu::Queue,
+        (real, generated): (wgpu::Texture, wgpu::Texture),
+        made: bool,
+        frame_gpu: Option<f32>,
+    ) {
+        if let Some(ms) = frame_gpu {
+            self.frame_gpu = Some(Duration::from_secs_f32(ms.max(0.0) / 1000.0));
+        }
+        // Its timestamps start on their way back once the frame is submitted.
+        if let Some(timer) = &mut self.cost_timer {
+            timer.submitted(queue);
+        }
         let now = Instant::now();
         // This frame's waits on the present thread: for its frames, and the last frame's
         // hand-over.
@@ -556,8 +715,39 @@ impl FrameGen {
             let dt = (now - last).min(Duration::from_millis(250));
             self.interval = self.interval.mul_f32(0.9) + dt.mul_f32(0.1);
             let refresh = self.presenter.as_ref().and_then(|p| p.refresh);
-            self.worth
-                .frame(now, dt, dt.saturating_sub(blocked), refresh);
+            let was_costly = self.worth.too_costly;
+            self.worth.frame(
+                now,
+                dt,
+                dt.saturating_sub(blocked),
+                refresh,
+                (self.frame_gpu, self.cost),
+            );
+            let cost = self.cost.unwrap_or_default().as_secs_f32() * 1000.0;
+            let real = self.interval.as_secs_f32() * 1000.0;
+            if self.worth.too_costly && !was_costly && !self.light && light_override().is_none() {
+                // Lighter made frames first: they stay while the half-size flow is timed.
+                (self.worth.too_costly, self.worth.costly_since) = (false, None);
+                (self.light, self.go_light) = (true, true);
+                // Its timings start over; those of frames already sent are the full flow's.
+                self.cost = None;
+                self.stale_samples = 8;
+                log::info!(
+                    "Horizon renderer: frame generation's made frames cost more than they \
+                     give ({cost:.1} ms of GPU each, real frames {real:.1} ms apart): the \
+                     optical flow goes to half size"
+                );
+            } else if self.worth.too_costly != was_costly {
+                log::info!(
+                    "Horizon renderer: frame generation's made frames {} ({cost:.1} ms of GPU \
+                     each, real frames {real:.1} ms apart)",
+                    if self.worth.too_costly {
+                        "stop: they cost more than they give"
+                    } else {
+                        "are back"
+                    }
+                );
+            }
         }
         self.last = Some(now);
         self.real += 1;
@@ -718,7 +908,9 @@ impl super::Renderer {
         generated: wgpu::Texture,
         made: bool,
     ) {
-        self.frame_gen.present(real, generated, made);
+        let frame_gpu = self.gpu_times.last().copied();
+        self.frame_gen
+            .present(&self.queue, (real, generated), made, frame_gpu);
         if self.frame_gen.shown() {
             self.drop_hdr_marker();
         }
@@ -963,7 +1155,7 @@ mod tests {
         );
         loop {
             *now += interval;
-            let making = worth.frame(*now, interval, busy, refresh);
+            let making = worth.frame(*now, interval, busy, refresh, (None, None));
             if refresh.is_none() || worth.frames == 0 {
                 return making;
             }
@@ -971,6 +1163,141 @@ mod tests {
     }
 
     const HZ_144: Option<Duration> = Some(Duration::from_nanos(6_944_444));
+
+    /// Real frames `ms.0` apart, the GPU busy `ms.1` of each (`None`: unknown), for
+    /// `seconds`, the made frame costing `cost` ms of GPU: whether made frames are wanted
+    /// at the end.
+    fn run_for(
+        worth: &mut Worth,
+        now: &mut Instant,
+        ms: (f32, Option<f32>),
+        refresh: Option<Duration>,
+        cost: f32,
+        seconds: f32,
+    ) -> bool {
+        let d = |ms: f32| Duration::from_secs_f32(ms / 1000.0);
+        let interval = d(ms.0);
+        let gpu = ms.1.map(d);
+        let end = *now + Duration::from_secs_f32(seconds);
+        let mut making = false;
+        while *now < end {
+            *now += interval;
+            making = worth.frame(*now, interval, interval, refresh, (gpu, Some(d(cost))));
+        }
+        making
+    }
+
+    #[test]
+    fn made_frames_stop_when_they_cost_the_real_ones_their_time() {
+        let mut now = Instant::now();
+        // Integrated graphics: a real frame takes 20 ms of GPU, a made one 30 ms more.
+        // With made frames real ones come 50 ms apart: fewer real frames, more lag.
+        let mut worth = Worth::new();
+        assert!(!run_for(
+            &mut worth,
+            &mut now,
+            (50.0, Some(50.0)),
+            None,
+            30.0,
+            1.0
+        ));
+        // Without them real frames are 20 ms apart, the made one would still cost 30: off.
+        assert!(!run_for(
+            &mut worth,
+            &mut now,
+            (20.0, Some(20.0)),
+            None,
+            30.0,
+            10.0
+        ));
+        // The same with a known refresh where two frames would fit, and without the
+        // frame's GPU time (the time between frames stands for it).
+        let mut worth = Worth::new();
+        assert!(!run_for(
+            &mut worth,
+            &mut now,
+            (50.0, None),
+            HZ_144,
+            30.0,
+            1.0
+        ));
+    }
+
+    #[test]
+    fn made_frames_stay_while_the_gpu_has_time_to_spare() {
+        let mut now = Instant::now();
+        // A frame cap of 120: real frames 8.3 ms apart, the GPU busy 6.7 ms of them with
+        // a made frame of 5.4 ms. The GPU idles: made frames cost the real ones nothing.
+        let mut worth = Worth::new();
+        assert!(run_for(
+            &mut worth,
+            &mut now,
+            (8.3, Some(6.7)),
+            None,
+            5.4,
+            3.0
+        ));
+    }
+
+    #[test]
+    fn cheap_made_frames_stay_and_come_back() {
+        let mut now = Instant::now();
+        // A CPU-bound frame of 30 ms with a 3 ms made frame: worth it.
+        let mut worth = Worth::new();
+        assert!(run_for(
+            &mut worth,
+            &mut now,
+            (30.0, Some(30.0)),
+            None,
+            3.0,
+            2.0
+        ));
+        // Too costly for a while (a heavier screen size)...
+        assert!(!run_for(
+            &mut worth,
+            &mut now,
+            (12.0, Some(12.0)),
+            None,
+            9.0,
+            1.0
+        ));
+        // ...then the real frames slow down (a busier scene) and the cost is a small share
+        // of them again: back, once the hold is over.
+        assert!(!run_for(
+            &mut worth,
+            &mut now,
+            (40.0, Some(40.0)),
+            None,
+            9.0,
+            0.5
+        ));
+        assert!(run_for(
+            &mut worth,
+            &mut now,
+            (40.0, Some(40.0)),
+            None,
+            9.0,
+            3.0
+        ));
+        // Off again on the GPU's time, back when the CPU holds the frames up and the GPU
+        // idles more than the made frame needs.
+        assert!(!run_for(
+            &mut worth,
+            &mut now,
+            (12.0, Some(12.0)),
+            None,
+            9.0,
+            1.0
+        ));
+        assert!(run_for(
+            &mut worth,
+            &mut now,
+            (30.0, Some(10.0)),
+            None,
+            9.0,
+            3.0
+        ));
+    }
 
     #[test]
     fn made_frames_only_when_two_fit_in_a_real_one() {
