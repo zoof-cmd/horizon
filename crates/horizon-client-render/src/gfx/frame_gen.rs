@@ -40,6 +40,16 @@ pub(super) fn generated_only() -> bool {
     debug().is_some()
 }
 
+/// `HORIZON_FRAMEGEN_LIGHT=1`: the optical flow at half size from the start; `0`: never
+/// (`FrameGen::light`). Unset, it goes to half size when made frames cost too much.
+fn light_override() -> Option<bool> {
+    match std::env::var("HORIZON_FRAMEGEN_LIGHT").as_deref() {
+        Ok("1") => Some(true),
+        Ok("0") => Some(false),
+        _ => None,
+    }
+}
+
 fn debug() -> Option<&'static str> {
     static DEBUG: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     DEBUG
@@ -109,6 +119,15 @@ pub struct FrameGen {
     frame_gpu: Option<Duration>,
     cost_timer: Option<super::timing::GpuTimer>,
     cost_timer_tried: bool,
+    /// The optical flow runs at half the display's size on a side (`OpticalFlow::new`'s
+    /// `half`): about a quarter less GPU time for each made frame (an RX 580 at 1080p,
+    /// 5.1 ms to 4.0), the flow's vectors coarser. Made frames that cost more than they
+    /// give (`Worth::too_costly`) go light first and stop only if they still do.
+    light: bool,
+    /// The flow is to be made again at half size, in the next `generate`.
+    go_light: bool,
+    /// Timings still on their way back from before the flow went light, to be ignored.
+    stale_samples: u32,
 }
 
 /// Whether made frames are worth their cost: each real frame shows two, so a real frame
@@ -333,6 +352,9 @@ impl FrameGen {
             frame_gpu: None,
             cost_timer: None,
             cost_timer_tried: false,
+            light: light_override() == Some(true),
+            go_light: false,
+            stale_samples: 0,
         }
     }
 
@@ -520,7 +542,7 @@ impl FrameGen {
             self.gpu = Some(Gpu {
                 size,
                 format,
-                flow: optical_flow::OpticalFlow::new(device, size),
+                flow: optical_flow::OpticalFlow::new(device, size, self.light),
                 present,
                 present_world,
                 present_output,
@@ -566,6 +588,10 @@ impl FrameGen {
         if let Some(timer) = &mut self.cost_timer {
             let mut samples = Vec::new();
             timer.collect(device, &mut samples);
+            if self.stale_samples > 0 {
+                self.stale_samples -= 1;
+                samples.clear();
+            }
             for ms in samples {
                 let sample = Duration::from_secs_f32(ms.max(0.0) / 1000.0);
                 self.cost = Some(match self.cost {
@@ -575,6 +601,10 @@ impl FrameGen {
             }
         }
         let gpu = self.gpu.as_mut().expect("world() ran this frame");
+        if std::mem::take(&mut self.go_light) {
+            gpu.flow = optical_flow::OpticalFlow::new(device, gpu.size, true);
+            gpu.reset = true;
+        }
         // Real frames too fast for a made one each, or made frames too costly (`Worth`):
         // none, and the next one made starts again, its history stale.
         let refresh = self.presenter.as_ref().and_then(|p| p.refresh);
@@ -629,6 +659,7 @@ impl FrameGen {
                 fov_y: camera.fov_y,
                 reset,
                 flow_vectors: gpu.flow.vectors(),
+                flow_size: gpu.flow.size(),
                 scene_change: gpu.flow.scene_change(),
             },
         );
@@ -692,9 +723,21 @@ impl FrameGen {
                 refresh,
                 (self.frame_gpu, self.cost),
             );
-            if self.worth.too_costly != was_costly {
-                let cost = self.cost.unwrap_or_default().as_secs_f32() * 1000.0;
-                let real = self.interval.as_secs_f32() * 1000.0;
+            let cost = self.cost.unwrap_or_default().as_secs_f32() * 1000.0;
+            let real = self.interval.as_secs_f32() * 1000.0;
+            if self.worth.too_costly && !was_costly && !self.light && light_override().is_none() {
+                // Lighter made frames first: they stay while the half-size flow is timed.
+                (self.worth.too_costly, self.worth.costly_since) = (false, None);
+                (self.light, self.go_light) = (true, true);
+                // Its timings start over; those of frames already sent are the full flow's.
+                self.cost = None;
+                self.stale_samples = 8;
+                log::info!(
+                    "Horizon renderer: frame generation's made frames cost more than they \
+                     give ({cost:.1} ms of GPU each, real frames {real:.1} ms apart): the \
+                     optical flow goes to half size"
+                );
+            } else if self.worth.too_costly != was_costly {
                 log::info!(
                     "Horizon renderer: frame generation's made frames {} ({cost:.1} ms of GPU \
                      each, real frames {real:.1} ms apart)",
