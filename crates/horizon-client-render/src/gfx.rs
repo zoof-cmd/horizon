@@ -1340,6 +1340,12 @@ pub struct Frame<'a> {
     /// Opt-in reuse of the shader pack's last shadow map when the key still matches
     /// (`horizon-graphics.txt` `shadowCache`; off by default).
     pub shadow_cache: bool,
+    /// Shadow Quality (`horizon-graphics.txt` `shadowQuality`), a multiplier on the pack's
+    /// shadow map resolution; one of `graphics::SHADOW_QUALITIES`, default 1.0.
+    pub shadow_quality: f32,
+    /// Max Shadow Distance in chunks (`horizon-graphics.txt` `maxShadowDistance`), 4..=32
+    /// step 4, default 32: how far terrain reaches into the shadow map.
+    pub max_shadow_distance: u32,
     /// Render distance in blocks (fog end).
     pub distance: f32,
     /// Full-detail terrain distance in blocks; distant LODs bypass the cave graph.

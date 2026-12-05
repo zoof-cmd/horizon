@@ -513,6 +513,8 @@ impl Scene {
             sky: f.sky,
             shadow_scene_revision: (0, 0),
             shadow_cache: false,
+            shadow_quality: 1.0,
+            max_shadow_distance: 32,
             distance: f.distance,
             detail_distance: f.detail_distance,
             depth_far: f.depth_far,

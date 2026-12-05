@@ -2778,6 +2778,8 @@ pub(super) mod initial_history_tests {
             first_person: true,
             shadow_scene_revision: (0, 0),
             shadow_cache: false,
+            shadow_quality: 1.0,
+            max_shadow_distance: 32,
             water_plane: None,
             weather: &[],
             weather_time: crate::weather::Time::new(0, 0.0),
