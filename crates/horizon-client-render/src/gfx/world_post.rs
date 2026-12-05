@@ -14,6 +14,9 @@ use glam::{DMat4, DVec3, Mat4, Vec2};
 const MIN_SCALE: f32 = 0.25;
 /// The TAA history format: 8 bits would band as frames accumulate.
 const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The motion texture's format (`frame_gen/motion.rs`): the picture's light in
+/// four halves, the vector of what moves on its own in the first two.
+const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 struct WorldTarget {
     size: [u32; 2],
@@ -27,12 +30,17 @@ struct WorldTarget {
 }
 
 /// TAA's two history textures at the output size (the world's, times the upscale), written
-/// in turn: `resolve[i]` writes `history[i]` from the world and `history[1 - i]`; `show[i]`
+/// in turn: `accumulate[i]` writes `history[i]` from the world and `history[1 - i]`; `show[i]`
 /// copies `history[i]` to the screen.
 struct History {
     size: [u32; 2],
     history: [wgpu::TextureView; 2],
-    resolve: [wgpu::BindGroup; 2],
+    /// This frame's picture, rebuilt at the output size (`fs_upsample`).
+    upsampled: wgpu::TextureView,
+    /// The upsample's bindings: the world and the uniform.
+    upsample: wgpu::BindGroup,
+    /// The accumulation's bindings, one per history slot.
+    accumulate: [wgpu::BindGroup; 2],
     show: [wgpu::BindGroup; 2],
 }
 
@@ -44,18 +52,22 @@ struct TaaUniform {
     reproject: [[f32; 4]; 4],
     /// xy: this frame's jitter in clip space; z: 1 when the history is unusable.
     jitter: [f32; 4],
+    /// The render size (xy) and the output size (zw).
+    sizes: [f32; 4],
 }
 
 /// TAA's GPU resources, absent when the device cannot compile the shader.
 struct TaaResources {
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
+    upsample_layout: wgpu::BindGroupLayout,
+    accumulate_layout: wgpu::BindGroupLayout,
+    upsample: wgpu::RenderPipeline,
+    accumulate: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
 }
 
 /// One frame handed to an upscaler backend: the jittered world at `render_size` and what
-/// it needs to rebuild it at `output_size`. The motion is the camera's alone (`reproject`);
-/// objects that move on their own carry no motion vectors yet.
+/// it needs to rebuild it at `output_size`. The motion is the camera's alone (`reproject`),
+/// and what moves on its own carries its own (`motion`).
 // Only TAA reads it so far; a vendor backend reads the rest (#12918).
 #[allow(dead_code)]
 pub(super) struct UpscaleFrame<'a> {
@@ -63,6 +75,8 @@ pub(super) struct UpscaleFrame<'a> {
     pub color: &'a wgpu::TextureView,
     /// The world's depth, at `render_size`.
     pub depth: &'a wgpu::TextureView,
+    /// The motion of what moves on its own, at `render_size` (`motion.wgsl`).
+    pub motion: &'a wgpu::BindGroup,
     pub render_size: [u32; 2],
     pub output_size: [u32; 2],
     /// The jitter in clip space, as added to the projection.
@@ -110,7 +124,6 @@ impl UpscalerBackend for TaaResources {
         taa: &'t History,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) -> &'t wgpu::BindGroup {
-        // The resolve bind group already samples `frame.color` and `frame.depth`.
         let i = (frame.index % 2) as usize;
         let uniform = TaaUniform {
             reproject: frame.reproject,
@@ -120,27 +133,59 @@ impl UpscalerBackend for TaaResources {
                 if frame.reset { 1.0 } else { 0.0 },
                 0.0,
             ],
+            sizes: [
+                frame.render_size[0] as f32,
+                frame.render_size[1] as f32,
+                frame.output_size[0] as f32,
+                frame.output_size[1] as f32,
+            ],
         };
         uploads.buffer(encoder, &self.uniform, 0, bytemuck::bytes_of(&uniform));
-        let attachments = [Some(wgpu::RenderPassColorAttachment {
-            view: &taa.history[i],
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                store: wgpu::StoreOp::Store,
-            },
-        })];
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Horizon TAA"),
-            timestamp_writes: timing.and_then(|t| t.writes(self.name())),
-            color_attachments: &attachments,
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &taa.resolve[i], &[]);
-        pass.draw(0..3, 0..1);
-        drop(pass);
+        let mut timing = timing;
+        // The upsample: this frame's picture at the output size, each pixel the
+        // jittered world's sample nearest it and how near it was.
+        {
+            let attachments = [Some(wgpu::RenderPassColorAttachment {
+                view: &taa.upsampled,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })];
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Horizon TAA upsample"),
+                timestamp_writes: timing.as_deref_mut().and_then(|t| t.writes("TAA upsample")),
+                color_attachments: &attachments,
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.upsample);
+            pass.set_bind_group(0, &taa.upsample, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        // The accumulation: this frame's picture blended into the history.
+        {
+            let attachments = [Some(wgpu::RenderPassColorAttachment {
+                view: &taa.history[i],
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })];
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Horizon TAA"),
+                timestamp_writes: timing.and_then(|t| t.writes(self.name())),
+                color_attachments: &attachments,
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.accumulate);
+            pass.set_bind_group(0, &taa.accumulate[i], &[]);
+            pass.set_bind_group(1, frame.motion, &[]);
+            pass.draw(0..3, 0..1);
+        }
         &taa.show[i]
     }
 }
@@ -150,10 +195,10 @@ pub struct Post {
     sampler: wgpu::Sampler,
     copy: wgpu::RenderPipeline,
     fxaa: wgpu::RenderPipeline,
-    /// Contrast-adaptive sharpening of TAA's upscaled picture: the jittered frames are
-    /// spread over more output pixels, and the blend softens edges.
-    sharpen: wgpu::RenderPipeline,
-    /// The strength `sharpen` was built with (`set_sharpness`), and what rebuilding it takes.
+    /// AMD's RCAS: the upscaled picture's edges get their crispness back, where
+    /// the range around them allows it.
+    rcas: wgpu::RenderPipeline,
+    /// The strength `rcas` was built with (`set_sharpness`), and what rebuilding it takes.
     sharpness: f32,
     shader: wgpu::ShaderModule,
     pipeline_layout: wgpu::PipelineLayout,
@@ -174,6 +219,12 @@ pub struct Post {
     /// The world is jittered this frame: with `taa_on`, or for a native pack that resolves its
     /// own (`Capabilities::jitter`), which reads the offset in `frame.jitter`.
     jitter_on: bool,
+    /// The layout of the motion's bindings (TAA's second group).
+    motion_layout: wgpu::BindGroupLayout,
+    /// The motion of what moves on its own this frame, for TAA's reprojection.
+    motion: Option<wgpu::BindGroup>,
+    /// The bindings for a frame without motion: one texel of nothing.
+    no_motion: wgpu::BindGroup,
     target: Option<WorldTarget>,
     taa_resources: Option<TaaResources>,
     /// Frames jittered so far (the Halton index), and which history the next resolve writes.
@@ -272,66 +323,134 @@ impl Post {
                 cache: None,
             })
         };
+        // The motion of what moves on its own: its own group, changed every frame,
+        // while the history's bindings stay.
+        let motion_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Horizon TAA motion bindings"),
+            entries: &[texture(0, float)],
+        });
+        // A frame without motion: one texel of nothing.
+        let blank_motion = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Horizon TAA blank motion"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: MOTION_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let no_motion = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Horizon TAA blank motion"),
+            layout: &motion_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&blank_motion),
+            }],
+        });
         let taa_resources = {
-            let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Horizon TAA bindings"),
-                entries: &[
-                    texture(0, float),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    texture(2, float),
-                    // A depth view through an unfilterable float binding: the
-                    // texel is the same, and the GLSL backend can read it.
-                    texture(3, wgpu::TextureSampleType::Float { filterable: false }),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 4,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
+            // The upsample reads the world and the uniform.
+            let upsample_layout =
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Horizon TAA upsample bindings"),
+                    entries: &[
+                        texture(0, float),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 4,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
                         },
-                        count: None,
-                    },
-                ],
-            });
-            let taa_pipeline_layout =
+                    ],
+                });
+            // The accumulation reads the world, the history, the depth and the
+            // picture the upsample made.
+            let accumulate_layout =
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Horizon TAA accumulation bindings"),
+                    entries: &[
+                        texture(0, float),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                        texture(2, float),
+                        // A depth view through an unfilterable float binding: the
+                        // texel is the same, and the GLSL backend can read it.
+                        texture(3, wgpu::TextureSampleType::Float { filterable: false }),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 4,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
+                        texture(6, float),
+                    ],
+                });
+            let upsample_pipeline_layout =
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Horizon TAA upsample"),
+                    bind_group_layouts: &[Some(&upsample_layout)],
+                    ..Default::default()
+                });
+            let accumulate_pipeline_layout =
                 device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("Horizon TAA"),
-                    bind_group_layouts: &[Some(&taa_layout)],
+                    bind_group_layouts: &[Some(&accumulate_layout), Some(&motion_layout)],
                     ..Default::default()
                 });
             let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-            let taa_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Horizon TAA"),
-                layout: Some(&taa_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_post"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_taa"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: HISTORY_FORMAT,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
+            let taa_pipeline = |label, layout, entry| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_post"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HISTORY_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            let upsample = taa_pipeline(
+                "Horizon TAA upsample",
+                &upsample_pipeline_layout,
+                "fs_upsample",
+            );
+            let accumulate =
+                taa_pipeline("Horizon TAA", &accumulate_pipeline_layout, "fs_accumulate");
             let internal = pollster::block_on(internal.pop());
             match internal.or(pollster::block_on(validation.pop())) {
                 None => {
@@ -342,8 +461,10 @@ impl Post {
                         mapped_at_creation: false,
                     });
                     Some(TaaResources {
-                        layout: taa_layout,
-                        pipeline: taa_pipeline,
+                        upsample_layout,
+                        accumulate_layout,
+                        upsample,
+                        accumulate,
                         uniform,
                     })
                 }
@@ -364,7 +485,7 @@ impl Post {
             pipeline_layout: pipeline_layout.clone(),
             copy: pipeline("fs_copy", &pipeline_layout, format),
             fxaa: pipeline("fs_fxaa", &pipeline_layout, format),
-            sharpen: sharpen_pipeline(device, &shader, &pipeline_layout, format, 0.85),
+            rcas: rcas_pipeline(device, &shader, &pipeline_layout, format, 0.85),
             sharpness: 0.85,
             layout,
             sampler,
@@ -376,6 +497,9 @@ impl Post {
             upscale_held: false,
             taa_on: false,
             jitter_on: false,
+            motion_layout,
+            motion: None,
+            no_motion,
             target: None,
             taa_resources,
             taa_frame: 0,
@@ -419,6 +543,12 @@ impl Post {
     /// Whether TAA is supported on this GPU/backend.
     pub fn supports_taa(&self) -> bool {
         self.taa_resources.is_some()
+    }
+
+    /// Whether TAA runs this frame (`jitter`): the world is jittered, its history
+    /// kept, and what moves on its own tracked for the reprojection.
+    pub fn taa_running(&self) -> bool {
+        self.taa_on
     }
 
     /// The world's rendered size and the size it is shown at (TAA's history), smaller by the
@@ -480,7 +610,7 @@ impl Post {
             return Mat4::IDENTITY;
         }
         self.taa_frame = self.taa_frame.wrapping_add(1);
-        let (size, _) = self.sizes(window, false);
+        let (size, output) = self.sizes(window, false);
         // Halton (2, 3) over 8 frames per output pixel (FSR's count), in rendered
         // pixels around the centre.
         let upscale = if self.taa_on { self.taa_upscale() } else { 1.0 };
@@ -488,11 +618,18 @@ impl Post {
         let i = self.taa_frame % phases + 1;
         let offset = Vec2::new(halton(i, 2), halton(i, 3)) - 0.5;
         let jitter = offset * 2.0 / Vec2::new(size[0] as f32, size[1] as f32);
+        let sizes = [
+            size[0] as f32,
+            size[1] as f32,
+            output[0] as f32,
+            output[1] as f32,
+        ];
         if !self.taa_on {
             self.taa_previous = None;
             self.taa_this_frame = TaaUniform {
                 reproject: Mat4::IDENTITY.to_cols_array_2d(),
                 jitter: [jitter.x, jitter.y, 1.0, 0.0],
+                sizes,
             };
             return Mat4::from_translation(jitter.extend(0.0));
         }
@@ -508,6 +645,7 @@ impl Post {
         self.taa_this_frame = TaaUniform {
             reproject: reproject.as_mat4().to_cols_array_2d(),
             jitter: [jitter.x, jitter.y, reset, 0.0],
+            sizes,
         };
         Mat4::from_translation(jitter.extend(0.0))
     }
@@ -665,10 +803,30 @@ impl Post {
                     make_tex("TAA history", output, HISTORY_FORMAT, sampled)
                         .create_view(&Default::default())
                 });
-                let resolve = [0, 1].map(|i| {
+                // This frame's picture, rebuilt at the output size.
+                let upsampled = make_tex("TAA upsampled", output, HISTORY_FORMAT, sampled)
+                    .create_view(&Default::default());
+                // The upsample's bindings: the world and the uniform.
+                let upsample = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Horizon TAA upsample"),
+                    layout: &res.upsample_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&color),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: res.uniform.as_entire_binding(),
+                        },
+                    ],
+                });
+                // The accumulation's bindings, one per history slot: each reads the
+                // other slot's history.
+                let accumulate = [0, 1].map(|i| {
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("Horizon TAA"),
-                        layout: &res.layout,
+                        layout: &res.accumulate_layout,
                         entries: &[
                             wgpu::BindGroupEntry {
                                 binding: 0,
@@ -690,6 +848,10 @@ impl Post {
                                 binding: 4,
                                 resource: res.uniform.as_entire_binding(),
                             },
+                            wgpu::BindGroupEntry {
+                                binding: 6,
+                                resource: wgpu::BindingResource::TextureView(&upsampled),
+                            },
                         ],
                     })
                 });
@@ -697,7 +859,9 @@ impl Post {
                 Some(History {
                     size: output,
                     history,
-                    resolve,
+                    upsampled,
+                    upsample,
+                    accumulate,
                     show,
                 })
             });
@@ -712,11 +876,12 @@ impl Post {
         }
     }
 
-    /// The Upscaling Sharpness setting, 0..=1: rebuilds the sharpen pipeline when it changed.
+    /// The Upscaling Sharpness setting, 0..=1: rebuilds the sharpening pipeline
+    /// when it changed.
     pub fn set_sharpness(&mut self, device: &wgpu::Device, sharpness: f32) {
         let sharpness = sharpness.clamp(0.0, 1.0);
         if sharpness != self.sharpness {
-            self.sharpen = sharpen_pipeline(
+            self.rcas = rcas_pipeline(
                 device,
                 &self.shader,
                 &self.pipeline_layout,
@@ -725,6 +890,22 @@ impl Post {
             );
             self.sharpness = sharpness;
         }
+    }
+
+    /// The motion of what moves on its own this frame, for TAA's reprojection:
+    /// the texture at the render size (`motion.wgsl`). Without one, the pixels
+    /// keep to the camera's motion.
+    pub fn set_motion(&mut self, device: &wgpu::Device, motion: Option<&wgpu::TextureView>) {
+        self.motion = motion.map(|view| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Horizon TAA motion"),
+                layout: &self.motion_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                }],
+            })
+        });
     }
 
     /// A target in the world's format for `finish` or the sharpening to draw onto, where
@@ -814,8 +995,10 @@ impl Post {
             return;
         };
         let shown = res.resolve(uploads, encoder, &frame, taa, timing.as_deref_mut());
+        // The picture TAA rebuilt is softer than the world it came from: RCAS
+        // gives its edges their crispness back.
         let pipeline = if self.taa_upscale() > 1.0 {
-            &self.sharpen
+            &self.rcas
         } else {
             &self.copy
         };
@@ -843,7 +1026,7 @@ impl Post {
         let Some(sharpened) = sharpened else {
             return Some(taa.history[(frame.index % 2) as usize].clone());
         };
-        self.draw_onto(encoder, &sharpened, shown, &self.sharpen, timing);
+        self.draw_onto(encoder, &sharpened, shown, &self.rcas, timing);
         Some(sharpened)
     }
 
@@ -872,6 +1055,7 @@ impl Post {
         let frame = UpscaleFrame {
             color: &target.color,
             depth: &target.depth,
+            motion: self.motion.as_ref().unwrap_or(&self.no_motion),
             render_size: target.size,
             output_size: taa.size,
             jitter_clip: [self.taa_this_frame.jitter[0], self.taa_this_frame.jitter[1]],
@@ -929,17 +1113,24 @@ impl Post {
     }
 }
 
-/// `fs_sharpen` at `sharpness` (its override), drawing onto `format`.
-fn sharpen_pipeline(
+/// `fs_rcas` at `sharpness` (its override), drawing onto `format`. The peak: the
+/// top of the range the sharpening keeps to, the white of an SDR picture and
+/// twice it for HDR's.
+fn rcas_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     sharpness: f32,
 ) -> wgpu::RenderPipeline {
-    let constants = [("sharpness", f64::from(sharpness))];
+    let peak = if format == wgpu::TextureFormat::Rgba16Float {
+        2.0
+    } else {
+        1.0
+    };
+    let constants = [("sharpness", f64::from(sharpness)), ("rcas_peak", peak)];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Horizon sharpen"),
+        label: Some("Horizon RCAS"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -952,7 +1143,7 @@ fn sharpen_pipeline(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_sharpen"),
+            entry_point: Some("fs_rcas"),
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: &constants,
                 ..Default::default()
@@ -1003,6 +1194,19 @@ fn halton(mut i: u32, base: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The post's shader (RCAS, the upsample and the accumulation) parses and
+    /// validates as naga sees it.
+    #[test]
+    fn shader_validates() {
+        let module = naga::front::wgsl::parse_str(include_str!("../world_post.wgsl")).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
 
     #[test]
     fn reprojection_finds_where_a_block_was_last_frame() {
