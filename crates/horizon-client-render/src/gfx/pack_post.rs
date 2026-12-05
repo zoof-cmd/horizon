@@ -3276,6 +3276,7 @@ impl PackPost {
                 storage,
                 copied,
                 image_sink,
+                1.0,
             );
             notes.push(format!(
                 "shadow map {0}x{0} over {2} blocks, sunPathRotation {3}, shadowcolor buffers {colors:#b} (two textures: {4:#b}){1}",

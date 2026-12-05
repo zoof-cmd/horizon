@@ -55,6 +55,22 @@ pub(super) struct ShadowTargets {
     cleared: u8,
     /// Depth comparison for `sampler2DShadow` (hardware filtering): linear, as GL filters it.
     pub comparison: wgpu::Sampler,
+    /// Shadow Quality, the multiplier the shadow targets were made at; `reset_history` keeps
+    /// it so rebuilding the buffers does not change their side.
+    quality: f32,
+}
+
+/// The side of the pack's shadow map at Shadow Quality `quality`: `pack` times the quality,
+/// rounded to whole texels. The side never drops below the pack's own resolution (up to 256,
+/// so a pack that already asks for a small map is not made smaller) or above `max`, the
+/// device's limit. A quality that is not a number leaves the pack's side as it is.
+pub(super) fn shadow_map_side(pack: u32, quality: f32, max: u32) -> u32 {
+    let quality = if quality.is_finite() { quality } else { 1.0 };
+    let low = pack.min(256).max(1);
+    let side = (pack as f32 * quality).round();
+    // A device limit below the pack's floor cannot be honoured, so the floor wins and the
+    // result stays a usable size instead of panicking on an empty range.
+    (side as u32).clamp(low, max.max(low))
 }
 
 fn target(
@@ -128,12 +144,14 @@ impl ShadowTargets {
                 mask | if view.is_some() { 1 << n } else { 0 }
             }),
             self.sink.is_some(),
+            self.quality,
         );
     }
 
     /// The buffers of `shadow` the pack uses: `colors` (bit n: shadowcolor n), `depth1` when
     /// some program reads `shadowtex1`, `doubled` (bit n: shadowcolor n needs a B texture). The
-    /// resolution is kept within the device's limit.
+    /// resolution is scaled by `quality` and kept between the pack's floor and the device's
+    /// limit.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
@@ -145,10 +163,13 @@ impl ShadowTargets {
         storage: u16,
         copied: u16,
         image_sink: bool,
+        quality: f32,
     ) -> Self {
-        let size = shadow
-            .resolution
-            .clamp(1, device.limits().max_texture_dimension_2d);
+        let size = shadow_map_side(
+            shadow.resolution,
+            quality,
+            device.limits().max_texture_dimension_2d,
+        );
         let copy = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
         let depth = wgpu::TextureFormat::Depth32Float;
         let color = std::array::from_fn(|n| {
@@ -219,6 +240,7 @@ impl ShadowTargets {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
+            quality,
         }
     }
 
@@ -345,5 +367,28 @@ impl ShadowTargets {
                 self.depth.0.size(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shadow_map_side;
+
+    #[test]
+    fn shadow_map_side_scales_rounds_and_clamps() {
+        // Quality 1.0 keeps the pack's own side.
+        assert_eq!(shadow_map_side(2048, 1.0, 16384), 2048);
+        // Half the quality halves the map.
+        assert_eq!(shadow_map_side(2048, 0.5, 16384), 1024);
+        // A pack below 256 is not made smaller than its own side.
+        assert_eq!(shadow_map_side(512, 0.25, 16384), 256);
+        assert_eq!(shadow_map_side(128, 0.5, 16384), 128);
+        // Twice the quality cannot pass the device's limit.
+        assert_eq!(shadow_map_side(16384, 2.0, 8192), 8192);
+        // A side never reaches zero, even for a pack without one.
+        assert_eq!(shadow_map_side(0, 0.5, 4096), 1);
+        assert_eq!(shadow_map_side(1, 0.25, 4096), 1);
+        // A quality that is not a number leaves the pack as it is.
+        assert_eq!(shadow_map_side(1024, f32::NAN, 4096), 1024);
     }
 }
