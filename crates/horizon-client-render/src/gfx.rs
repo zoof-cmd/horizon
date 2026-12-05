@@ -653,6 +653,7 @@ pub mod external;
 mod flat;
 mod frame_export;
 mod frame_gen;
+mod fsr1;
 pub use frame_export::{ExportFrame, FRAME_EXPORT_STALL_TIMEOUT};
 pub(crate) mod frame_targets;
 mod frustum;
@@ -13263,6 +13264,7 @@ impl Renderer {
                 edges: self.outline.clone(),
                 count: outline_edges as u32 * if frame.outline_high_contrast { 2 } else { 1 },
             }));
+            post.set_upscale_sharpness(self.world_post.sharpness());
             post.set_clouds(pack_draws_clouds.then(|| pack_post::Clouds {
                 vertices: self.cloud_buffer.clone(),
                 group: self.cloud_group.clone(),
