@@ -151,6 +151,10 @@ pub enum H {
     HdrLook,
     BatteryMode,
     ShadowCache,
+    /// OptiFine's Shadow Quality: the pack's shadow map side times 0.25 to 2.
+    ShadowQuality,
+    /// Iris's Max Shadow Distance: how far terrain is drawn into the shadow map, in chunks.
+    MaxShadowDistance,
     /// Hardware ray tracing for packs that declare it (`Graphics::ray_tracing`): Auto, On or Off.
     RayTracing,
     /// Opens the shader pack list (`options_ui::Page::ShaderPacks`).
@@ -578,6 +582,16 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         H::ShadowCache,
                         Saves,
                         "Reuses the pack shadow map when sun, view and world match. Off by default.",
+                    ),
+                    h(
+                        H::ShadowQuality,
+                        Saves,
+                        "Shadow map size vs the pack's. Lower: faster, softer shadows. 1x by default.",
+                    ),
+                    h(
+                        H::MaxShadowDistance,
+                        Saves,
+                        "How far terrain casts pack shadows, in chunks. Lower: faster. 32 by default.",
                     ),
                     h(
                         H::RayTracing,
@@ -1031,6 +1045,8 @@ impl H {
             ),
             H::BatteryMode => labelled("Battery Mode", on_off(g.battery)),
             H::ShadowCache => labelled("Shadow Cache", on_off(g.shadow_cache)),
+            H::ShadowQuality => labelled("Shadow Quality", format!("{}x", g.shadow_quality)),
+            H::MaxShadowDistance => labelled("Max Shadow Distance", g.max_shadow_distance),
             H::RayTracing => labelled("Ray Tracing", g.ray_tracing.label()),
             // A press across the row, as Calibrate...: the list it opens shows the pick.
             H::ShaderPacks => Text::literal(lang::get("Shader Packs...")),
@@ -1174,6 +1190,13 @@ impl H {
             H::HdrLook => g.hdr_look = step(&HdrLook::ALL, g.hdr_look, back),
             H::BatteryMode => g.battery = !g.battery,
             H::ShadowCache => g.shadow_cache = !g.shadow_cache,
+            H::ShadowQuality => {
+                g.shadow_quality = step(&crate::graphics::SHADOW_QUALITIES, g.shadow_quality, back)
+            }
+            H::MaxShadowDistance => {
+                let all: Vec<u32> = (1..=8).map(|n| n * 4).collect();
+                g.max_shadow_distance = step(&all, g.max_shadow_distance, back)
+            }
             H::RayTracing => g.ray_tracing = step(&RayTracingMode::ALL, g.ray_tracing, back),
             H::GraphicsApi => {
                 g.api = step(GraphicsApi::choices(), g.api, back);
@@ -1399,6 +1422,8 @@ impl Item {
                         | H::FrameGeneration
                         | H::BatteryMode
                         | H::ShadowCache
+                        | H::ShadowQuality
+                        | H::MaxShadowDistance
                         | H::RayTracing
                         | H::GraphicsApi
                         | H::TranslucentBatching
@@ -2395,6 +2420,21 @@ mod tests {
             (s.horizon.resolution_scale, s.horizon.opaque_ice),
             (100, false)
         );
+    }
+
+    #[test]
+    fn shadow_quality_and_max_shadow_distance_cycle_through_their_choices() {
+        let mut s = Settings::default();
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            Item::Horizon(H::ShadowQuality).cycle(&mut s, false, [854, 480], &NONE);
+            seen.push(s.horizon.shadow_quality);
+        }
+        assert_eq!(seen, [1.5, 2.0, 0.25, 0.5, 0.75, 1.0]);
+        Item::Horizon(H::MaxShadowDistance).cycle(&mut s, false, [854, 480], &NONE);
+        assert_eq!(s.horizon.max_shadow_distance, 4);
+        Item::Horizon(H::MaxShadowDistance).cycle(&mut s, true, [854, 480], &NONE);
+        assert_eq!(s.horizon.max_shadow_distance, 32);
     }
 
     #[test]

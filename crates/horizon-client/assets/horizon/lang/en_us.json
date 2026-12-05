@@ -1326,5 +1326,9 @@
   "horizon.screenshot.success_hdr": "Saved screenshot as %s and %s",
   "horizon.graphics.os_energy_saver": "The OS's energy saver is on: the system's own switch, which these settings don't set.",
   "horizon.graphics.os_thermal_limit": "The OS is holding the CPU below full speed to stay cool, which slows this game too.",
-  "Coarse distant terrain in local worlds.": "Coarse distant terrain in local worlds."
+  "Coarse distant terrain in local worlds.": "Coarse distant terrain in local worlds.",
+  "Shadow Quality": "Shadow Quality",
+  "Max Shadow Distance": "Max Shadow Distance",
+  "Shadow map size vs the pack's. Lower: faster, softer shadows. 1x by default.": "Shadow map size vs the pack's. Lower: faster, softer shadows. 1x by default.",
+  "How far terrain casts pack shadows, in chunks. Lower: faster. 32 by default.": "How far terrain casts pack shadows, in chunks. Lower: faster. 32 by default."
 }
