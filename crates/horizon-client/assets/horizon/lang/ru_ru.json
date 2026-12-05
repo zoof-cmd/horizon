@@ -1024,5 +1024,8 @@
   "horizon.options.impulse_triggers": "Импульсные курки",
   "A tick when you break a block and a short buzz when you split a stack, as in Bedrock.": "Когда вы разрушаете блок, он вибрирует, и стопка коротко вибрирует при разделении, как в Bedrock.",
   "An Xbox One controller's triggers buzz with its handles.": "Курки контроллера Xbox One вибрируют вместе с его рукоятками.",
-  "horizon.developer_offline.single_player": "Offline developer session: single-player only."
+  "horizon.developer_offline.single_player": "Offline developer session: single-player only.",
+  "Upscaler": "Апскейлер",
+  "TAA or AMD FSR 3.1 rebuilds the world. FSR: sharper in motion, more GPU.": "Мир восстанавливает TAA или AMD FSR 3.1. FSR чётче в движении, но тяжелее для видеокарты.",
+  "AMD FSR 3.1": "AMD FSR 3.1"
 }

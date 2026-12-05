@@ -9,7 +9,7 @@ use crate::{
     graphics::{
         EntityCullingMode, FarDetail, FrameGeneration, GpuCullingMode, GraphicsApi, HdrLook,
         HdrMode, HdrSetup as Setup, LeafCullingMode, Overlay, Pacing, ParallelTickMode,
-        ParticleCullingMode, PresentMode, Preset, RayTracingMode, Upscaling,
+        ParticleCullingMode, PresentMode, Preset, RayTracingMode, TemporalUpscaler, Upscaling,
     },
     graphics_style::Cost,
     lang,
@@ -137,6 +137,8 @@ pub enum H {
     TargetFps,
     Antialiasing,
     Upscaling,
+    /// Which temporal upscaler rebuilds the world: TAA or AMD FSR 3.1 (`Graphics::upscaler`).
+    Upscaler,
     UpscalingSharpness,
     ScreenshotQuality,
     FrameGeneration,
@@ -421,6 +423,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             H::Upscaling,
                             High,
                             "Renders the world smaller and rebuilds it with TAA. Faster, softer.",
+                        ),
+                        h(
+                            H::Upscaler,
+                            Medium,
+                            "TAA or AMD FSR 3.1 rebuilds the world. FSR: sharper in motion, more GPU.",
                         ),
                         h(
                             H::UpscalingSharpness,
@@ -996,6 +1003,7 @@ impl H {
                 },
             ),
             H::Upscaling => labelled("Upscaling", g.upscaling.label()),
+            H::Upscaler => labelled("Upscaler", g.upscaler.label()),
             H::UpscalingSharpness => {
                 labelled("Upscaling Sharpness", format!("{}%", g.upscaling_sharpness))
             }
@@ -1152,6 +1160,7 @@ impl H {
                     g.msaa4x = false;
                 }
             }
+            H::Upscaler => g.upscaler = step(&TemporalUpscaler::ALL, g.upscaler, back),
             H::ScreenshotQuality => {
                 g.screenshot_quality = step(
                     &crate::graphics::SCREENSHOT_QUALITIES,
@@ -1448,7 +1457,7 @@ impl Item {
 /// Whether a setting is on the screen now: Upscaling only while TAA is, which does it.
 fn shown(item: Item, s: &Settings) -> bool {
     match item {
-        Item::Horizon(H::Upscaling) => s.horizon.taa,
+        Item::Horizon(H::Upscaling | H::Upscaler) => s.horizon.taa,
         Item::Extra(crate::extras::Item::Fullbright) => !s.fullbright_held,
         _ => true,
     }
@@ -1819,7 +1828,11 @@ mod tests {
         let on = |page| -> Vec<(Page, Item)> {
             items()
                 .into_iter()
-                .filter(|(p, i)| *p == page && *i != Item::Horizon(H::Upscaling))
+                .filter(|(p, i)| {
+                    *p == page
+                        && *i != Item::Horizon(H::Upscaling)
+                        && *i != Item::Horizon(H::Upscaler)
+                })
                 .collect()
         };
         assert_eq!(settings(&mut ui, &s), on(Page::General));
@@ -2395,6 +2408,20 @@ mod tests {
             (s.horizon.resolution_scale, s.horizon.opaque_ice),
             (100, false)
         );
+    }
+
+    #[test]
+    fn the_upscaler_cycles_taa_and_fsr_and_shows_only_with_taa() {
+        let mut s = Settings::default();
+        let item = Item::Horizon(H::Upscaler);
+        assert!(!shown(item, &s));
+        s.horizon.taa = true;
+        assert!(shown(item, &s));
+        item.cycle(&mut s, false, [854, 480], &NONE);
+        assert_eq!(s.horizon.upscaler, TemporalUpscaler::Fsr);
+        assert_eq!(item.label(&s, &NONE).plain(), "Upscaler: AMD FSR 3.1");
+        item.cycle(&mut s, false, [854, 480], &NONE);
+        assert_eq!(s.horizon.upscaler, TemporalUpscaler::Taa);
     }
 
     #[test]

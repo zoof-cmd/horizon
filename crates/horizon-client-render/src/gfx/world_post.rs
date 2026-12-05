@@ -8,10 +8,14 @@
 //! vectors are the camera's, so what moves on its own leans on the neighbourhood
 //! clamp alone.
 
-#[allow(dead_code)]
 mod fsr;
 
-use glam::{DMat4, DVec3, Mat4, Vec2};
+use std::cell::Cell;
+
+use glam::{DMat4, DVec3, Mat4, Vec2, Vec4};
+use sp_fidelity::fsr3upscaler::{
+    ffx_fsr3_upscaler_get_jitter_offset, ffx_fsr3_upscaler_get_jitter_phase_count,
+};
 
 /// The least a world is scaled to when memory runs out.
 const MIN_SCALE: f32 = 0.25;
@@ -20,6 +24,44 @@ const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The motion texture's format (`frame_gen/motion.rs`): the picture's light in
 /// four halves, the vector of what moves on its own in the first two.
 const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// What FSR 3.1 writes its picture to, as storage: a format every GPU can.
+const FSR_OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// Which temporal upscaler rebuilds the world while TAA is on (`Post::set_upscaler`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpscalerKind {
+    /// Horizon's own TAA (`world_post.wgsl`).
+    #[default]
+    Taa,
+    /// AMD FidelityFX Super Resolution 3.1's upscaler (`fsr.rs`).
+    Fsr,
+}
+
+/// `HORIZON_UPSCALER=taa|fsr`: the upscaler whatever the setting, to compare them.
+fn upscaler_override() -> Option<UpscalerKind> {
+    match std::env::var("HORIZON_UPSCALER")
+        .ok()?
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "taa" => Some(UpscalerKind::Taa),
+        "fsr" => Some(UpscalerKind::Fsr),
+        _ => None,
+    }
+}
+
+/// FSR 3.1 for one world size and output size: its context, the motion texture at the world's
+/// size, and the picture it writes at the output's, with the bindings that show it.
+struct FsrPath {
+    render: [u32; 2],
+    output: [u32; 2],
+    upscaler: fsr::FsrUpscaler,
+    motion: fsr::MotionTexture,
+    picture: wgpu::TextureView,
+    show: wgpu::BindGroup,
+    /// No frame went through it yet: the first starts FSR's history over.
+    fresh: Cell<bool>,
+}
 
 struct WorldTarget {
     size: [u32; 2],
@@ -236,6 +278,19 @@ pub struct Post {
     taa_previous: Option<(DMat4, DVec3)>,
     taa_this_frame: TaaUniform,
     light_key: Option<LightKey>,
+    /// The upscaler the Upscaler setting picks (`set_upscaler`).
+    upscaler: UpscalerKind,
+    /// FSR's motion pass, where the device has what FSR 3.1 needs; None keeps TAA.
+    fsr_motion: Option<fsr::MotionPass>,
+    /// FSR at this frame's sizes, made by `prepare` while it runs.
+    fsr: Option<FsrPath>,
+    /// FSR could not be made or failed a frame: TAA takes over until the game restarts.
+    fsr_failed: Cell<bool>,
+    /// When FSR last ran, for its frame time.
+    fsr_last: Cell<Option<std::time::Instant>>,
+    /// The camera's near and far planes' distances and its vertical field of view in
+    /// radians, from this frame's projection (`jitter`), for FSR.
+    camera_planes: [f32; 3],
 }
 
 /// What the colour TAA's history keeps was drawn under: a change makes the history unusable.
@@ -483,6 +538,15 @@ impl Post {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        // FSR 3.1 where the device was given the features it asks for (`surface_setup.rs`)
+        // and has the storage textures its passes bind.
+        let fsr_storage = sp_fidelity_wgpu::storage_textures_per_stage(
+            sp_fidelity::types::FfxEffect::Fsr3Upscaler,
+        );
+        let fsr_motion = (sp_fidelity_wgpu::features_for(device.features()).is_some()
+            && fsr_storage
+                .is_some_and(|n| device.limits().max_storage_textures_per_shader_stage >= n))
+        .then(|| fsr::MotionPass::new(device, &motion_layout));
         Self {
             shader: shader.clone(),
             pipeline_layout: pipeline_layout.clone(),
@@ -509,7 +573,153 @@ impl Post {
             taa_previous: None,
             taa_this_frame: bytemuck::Zeroable::zeroed(),
             light_key: None,
+            upscaler: UpscalerKind::Taa,
+            fsr_motion,
+            fsr: None,
+            fsr_failed: Cell::new(false),
+            fsr_last: Cell::new(None),
+            camera_planes: [0.05, 1000.0, 1.0],
         }
+    }
+
+    /// The Upscaler setting: which temporal upscaler rebuilds the world while TAA is on
+    /// (`HORIZON_UPSCALER` overrides it).
+    pub fn set_upscaler(&mut self, kind: UpscalerKind) {
+        let kind = upscaler_override().unwrap_or(kind);
+        if kind != self.upscaler {
+            // TAA's history stood still while FSR ran (and the other way round).
+            self.taa_previous = None;
+            self.upscaler = kind;
+        }
+    }
+
+    /// Whether FSR 3.1 rebuilds the world this frame in TAA's place: picked, available, TAA on
+    /// without a native pack holding its upscaling, and the frame SDR. FSR's LDR input is the
+    /// picture's 0..1; an HDR float frame keeps TAA.
+    fn fsr_active(&self) -> bool {
+        self.upscaler == UpscalerKind::Fsr
+            && self.fsr_motion.is_some()
+            && !self.fsr_failed.get()
+            && self.taa_on
+            && !self.upscale_held
+            && self.format != wgpu::TextureFormat::Rgba16Float
+    }
+
+    /// Makes FSR for this frame's sizes where it runs, and drops it where it doesn't.
+    fn fit_fsr(&mut self, device: &wgpu::Device) {
+        let sizes = self
+            .target
+            .as_ref()
+            .and_then(|t| Some((t.size, t.taa.as_ref()?.size)))
+            .filter(|_| self.fsr_active());
+        let Some((render, output)) = sizes else {
+            self.fsr = None;
+            return;
+        };
+        if self
+            .fsr
+            .as_ref()
+            .is_some_and(|f| f.render == render && f.output == output)
+        {
+            return;
+        }
+        // The old context's textures go first, as the world's own target's do.
+        self.fsr = None;
+        let made = fsr::FsrUpscaler::new(device, render, output, FSR_OUTPUT_FORMAT);
+        let upscaler = match made {
+            Ok(upscaler) => upscaler,
+            Err(error) => {
+                log::warn!("Horizon renderer: AMD FSR 3.1 is unavailable ({error}); TAA instead");
+                self.fsr_failed.set(true);
+                return;
+            }
+        };
+        let (Some(target), Some(motion)) = (&self.target, &self.fsr_motion) else {
+            return;
+        };
+        let picture = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("FSR 3.1 output"),
+                size: wgpu::Extent3d {
+                    width: output[0],
+                    height: output[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FSR_OUTPUT_FORMAT,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        self.fsr = Some(FsrPath {
+            render,
+            output,
+            motion: motion.texture(device, render, &target.depth),
+            show: self.bind(device, &picture),
+            picture,
+            upscaler,
+            fresh: Cell::new(true),
+        });
+    }
+
+    /// FSR 3.1 rebuilds this frame onto `screen`, from `frame`; false where it doesn't run, or
+    /// failed (logged, and TAA from then on).
+    fn finish_fsr(
+        &self,
+        uploads: &mut super::upload::Uploads,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &wgpu::TextureView,
+        frame: &UpscaleFrame<'_>,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) -> bool {
+        let (Some(path), Some(motion)) = (&self.fsr, &self.fsr_motion) else {
+            return false;
+        };
+        if !self.fsr_active()
+            || path.render != frame.render_size
+            || path.output != frame.output_size
+        {
+            return false;
+        }
+        motion.record(
+            uploads,
+            encoder,
+            frame.reproject,
+            frame.render_size,
+            frame.motion,
+            &path.motion,
+        );
+        let now = std::time::Instant::now();
+        let delta = self
+            .fsr_last
+            .replace(Some(now))
+            .map_or(16.7, |last| (now - last).as_secs_f32() * 1000.0);
+        let [near, far, fov_y] = self.camera_planes;
+        let result = path.upscaler.dispatch(
+            encoder,
+            frame.color,
+            frame.depth,
+            &path.motion,
+            &path.picture,
+            frame.jitter_pixels,
+            frame.render_size,
+            delta,
+            frame.reset || path.fresh.replace(false),
+            self.sharpness,
+            near,
+            far,
+            fov_y,
+        );
+        if let Err(error) = result {
+            log::warn!("Horizon renderer: AMD FSR 3.1 failed ({error}); TAA instead");
+            self.fsr_failed.set(true);
+            return false;
+        }
+        // FSR sharpened the picture itself (RCAS, at Upscaling Sharpness): a plain copy.
+        self.draw_onto(encoder, screen, &path.show, &self.copy, timing);
+        true
     }
 
     // History stores baked light, so a change must reject it before jitter records the next frame.
@@ -614,12 +824,23 @@ impl Post {
         }
         self.taa_frame = self.taa_frame.wrapping_add(1);
         let (size, output) = self.sizes(window, false);
-        // Halton (2, 3) over 8 frames per output pixel (FSR's count), in rendered
-        // pixels around the centre.
-        let upscale = if self.taa_on { self.taa_upscale() } else { 1.0 };
-        let phases = (8.0 * upscale * upscale).ceil() as u32;
-        let i = self.taa_frame % phases + 1;
-        let offset = Vec2::new(halton(i, 2), halton(i, 3)) - 0.5;
+        self.camera_planes = camera_planes(view_proj);
+        let offset = if self.fsr_active() {
+            // FSR's own sequence, which its upscaler expects: in rendered pixels, y up as
+            // the projection's (`jitter_pixels` turns it back).
+            let phases =
+                ffx_fsr3_upscaler_get_jitter_phase_count(size[0] as i32, output[0] as i32).max(1);
+            let i = (self.taa_frame % phases as u32) as i32;
+            let (x, y) = ffx_fsr3_upscaler_get_jitter_offset(i, phases).unwrap_or((0.0, 0.0));
+            Vec2::new(x, -y)
+        } else {
+            // Halton (2, 3) over 8 frames per output pixel (FSR's count), in rendered
+            // pixels around the centre.
+            let upscale = if self.taa_on { self.taa_upscale() } else { 1.0 };
+            let phases = (8.0 * upscale * upscale).ceil() as u32;
+            let i = self.taa_frame % phases + 1;
+            Vec2::new(halton(i, 2), halton(i, 3)) - 0.5
+        };
         let jitter = offset * 2.0 / Vec2::new(size[0] as f32, size[1] as f32);
         let sizes = [
             size[0] as f32,
@@ -754,6 +975,7 @@ impl Post {
                 return None;
             }
         }
+        self.fit_fsr(device);
         self.target
             .as_ref()
             .map(|t| (t.color.clone(), t.depth.clone()))
@@ -997,6 +1219,9 @@ impl Post {
             self.finish_with(encoder, screen, &target.group, timing.as_deref_mut());
             return;
         };
+        if self.finish_fsr(uploads, encoder, screen, &frame, timing.as_deref_mut()) {
+            return;
+        }
         let shown = res.resolve(uploads, encoder, &frame, taa, timing.as_deref_mut());
         // The picture TAA rebuilt is softer than the world it came from: RCAS
         // gives its edges their crispness back.
@@ -1171,6 +1396,27 @@ pub(super) fn reprojection(
     camera: DVec3,
 ) -> DMat4 {
     previous * DMat4::from_translation(camera - previous_camera) * current.inverse()
+}
+
+/// The distances to the near and far planes and the vertical field of view (radians) of a
+/// camera-relative `view_proj`, as FSR wants them: points on the view's centre line and top and
+/// bottom edges, unprojected. A far plane at infinity reads as a very distant one.
+fn camera_planes(view_proj: Mat4) -> [f32; 3] {
+    let inverse = view_proj.inverse();
+    let point = |x: f32, y: f32, z: f32| {
+        let p = inverse * Vec4::new(x, y, z, 1.0);
+        p.truncate() / p.w
+    };
+    // Reversed depth: 1 is the near plane, 0 the far one.
+    let near = point(0.0, 0.0, 1.0).length();
+    let far = point(0.0, 0.0, 0.0).length();
+    let far = if far.is_finite() && far > near {
+        far
+    } else {
+        1.0e6
+    };
+    let fov = point(0.0, 1.0, 1.0).angle_between(point(0.0, -1.0, 1.0));
+    [near, far, if fov.is_finite() { fov } else { 1.0 }]
 }
 
 /// The radical inverse of `i` in `base`: a low-discrepancy sequence in 0..1.
@@ -1533,5 +1779,88 @@ mod tests {
         assert!(post.will_replace_target(window, false, false));
         assert!(post.prepare(&device, window, false, false).is_none());
         assert!(!post.will_replace_target(window, false, false));
+    }
+
+    /// With the Upscaler on FSR, a frame without a pack goes through AMD FSR 3.1: its jitter
+    /// is FSR's sequence, and the picture reaches the screen from FSR's output. A device
+    /// without FSR's features keeps TAA.
+    #[test]
+    fn the_fsr_upscaler_rebuilds_the_world_with_its_own_jitter() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let instance = crate::gfx::test_gpu::instance();
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&Default::default())).ok()
+        else {
+            return;
+        };
+        let features = sp_fidelity_wgpu::features_for(adapter.features()).unwrap_or_default();
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
+                required_limits: adapter.limits(),
+                ..Default::default()
+            }))
+        else {
+            return;
+        };
+        let mut post = Post::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        if !post.supports_taa() {
+            return;
+        }
+        post.taa = true;
+        post.upscale = 2.0;
+        post.set_upscaler(UpscalerKind::Fsr);
+        if post.fsr_motion.is_none() {
+            eprintln!("FSR upscaler skipped: the device lacks FSR's features");
+            return;
+        }
+        let window = [128, 72];
+        let projection = Mat4::perspective_rh(1.2, 16.0 / 9.0, 1024.0, 0.05);
+        let screen = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("FSR test screen"),
+            size: wgpu::Extent3d {
+                width: window[0],
+                height: window[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let screen = screen.create_view(&Default::default());
+        let phases = ffx_fsr3_upscaler_get_jitter_phase_count(64, 128);
+        for frame in 0..3 {
+            let jitter = post.jitter(window, true, false, projection, DVec3::ZERO);
+            let (x, y) = ffx_fsr3_upscaler_get_jitter_offset(
+                (post.taa_frame % phases as u32) as i32,
+                phases,
+            )
+            .unwrap();
+            assert_ne!(jitter, Mat4::IDENTITY);
+            let _ = post.prepare(&device, window, false, false);
+            // In pixels of the world's target, made by `prepare`.
+            let [px, py] = post.jitter_pixels();
+            assert!(
+                (px - x).abs() < 1e-4 && (py - y).abs() < 1e-4,
+                "frame {frame}: ({px}, {py}) for FSR's ({x}, {y})"
+            );
+            assert!(
+                post.fsr.is_some(),
+                "frame {frame}: FSR made for the frame's sizes"
+            );
+            let mut uploads = super::super::upload::Uploads::new(&device);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            post.finish(&mut uploads, &mut encoder, &screen, None);
+            uploads.finish(&encoder);
+            queue.submit([encoder.finish()]);
+            assert!(!post.fsr_failed.get(), "frame {frame}: FSR ran");
+        }
+        // The planes FSR gets are the projection's.
+        let [near, far, fov] = post.camera_planes;
+        assert!((near - 0.05).abs() < 1e-3, "near {near}");
+        assert!((far - 1024.0).abs() / 1024.0 < 1e-2, "far {far}");
+        assert!((fov - 1.2).abs() < 1e-3, "fov {fov}");
     }
 }
