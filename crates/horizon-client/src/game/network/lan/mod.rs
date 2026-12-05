@@ -1627,9 +1627,14 @@ impl Game<'_> {
     }
     /// `PlayerList.saveAll`: statistics belong to each connected player's
     /// live record, independently of the dirty entries sent to their client.
-    pub(super) fn save_connected_guest_statistics(&self, host: &LanHost) {
+    /// `with_owner`: the owner's too; an integrated server's owner saves its own
+    /// (`save_stats`).
+    pub(super) fn save_connected_guest_statistics(&self, host: &LanHost, with_owner: bool) {
         for guest in &host.hub.guests {
             if !guest.placed || guest.released {
+                continue;
+            }
+            if !with_owner && host.owner.as_ref().is_some_and(|o| o.uuid == guest.uuid) {
                 continue;
             }
             let Some(uuid) = self.records_uuid(host, guest.uuid) else {
@@ -6124,21 +6129,39 @@ mod connected_statistics_save_exclusion_tests {
             .stats
             .add("used", "minecraft:diamond_sword", 1);
         host.hub.guests.update(0, |guest| guest.placed = false);
-        game.save_connected_guest_statistics(&host);
+        game.save_connected_guest_statistics(&host, true);
         assert!(!path.exists(), "not placed: no statistics file");
         host.hub.guests.update(0, |guest| guest.placed = true);
         host.hub.guests.update(0, |guest| guest.released = true);
-        game.save_connected_guest_statistics(&host);
+        game.save_connected_guest_statistics(&host, true);
         assert!(!path.exists(), "released: no statistics file");
         host.hub.guests.update(0, |guest| guest.released = false);
         let play = host.play.remove(&1).unwrap();
-        game.save_connected_guest_statistics(&host);
+        game.save_connected_guest_statistics(&host, true);
         assert!(!path.exists(), "no play record: no invented statistics");
         host.play.insert(1, play);
+        let guest = host.hub.guests.iter().next().unwrap().uuid;
+        let dat = horizon_client::lan::playerdata::path(&game.world_root, guest);
         game.lan = Some(host);
         game.options.dedicated = None;
+        // An integrated server's crash teardown keeps everyone's last good file.
+        game.keep_owner_files = true;
         game.save_game_metadata().unwrap();
-        assert!(!path.exists(), "the existing dedicated gate is preserved");
+        assert!(
+            !path.exists(),
+            "a crash teardown writes no guest's statistics"
+        );
+        game.keep_owner_files = false;
+        // Its autosave saves its LAN guests too (`IntegratedServer` is a
+        // `MinecraftServer`: `PlayerList.saveAll`), not only when they leave.
+        game.save_game_metadata().unwrap();
+        assert!(
+            path.exists(),
+            "an integrated server saves its guests' statistics"
+        );
+        game.player_autosaves.completed(true);
+        assert!(dat.exists(), "and their player file, as they play");
+        std::fs::remove_file(&path).unwrap();
         game.options.dedicated = Some(Vec::new());
         game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
         game.save_game_metadata().unwrap();
