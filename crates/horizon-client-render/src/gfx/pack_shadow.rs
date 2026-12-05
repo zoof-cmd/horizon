@@ -66,7 +66,7 @@ pub(super) struct ShadowTargets {
 /// device's limit. A quality that is not a number leaves the pack's side as it is.
 pub(super) fn shadow_map_side(pack: u32, quality: f32, max: u32) -> u32 {
     let quality = if quality.is_finite() { quality } else { 1.0 };
-    let low = pack.min(256).max(1);
+    let low = pack.clamp(1, 256);
     let side = (pack as f32 * quality).round();
     // A device limit below the pack's floor cannot be honoured, so the floor wins and the
     // result stays a usable size instead of panicking on an empty range.
@@ -119,6 +119,11 @@ pub(super) fn stand_in(device: &wgpu::Device) -> wgpu::TextureView {
 }
 
 impl ShadowTargets {
+    /// Shadow Quality for the next `reset_history`, which makes the buffers at its side.
+    pub fn set_quality(&mut self, quality: f32) {
+        self.quality = quality;
+    }
+
     pub fn reset_history(&mut self, device: &wgpu::Device, shadow: &horizon_shaders::Shadow) {
         let mut colors = 0;
         let mut doubled = 0;
