@@ -1341,6 +1341,12 @@ pub struct Frame<'a> {
     /// Opt-in reuse of the shader pack's last shadow map when the key still matches
     /// (`horizon-graphics.txt` `shadowCache`; off by default).
     pub shadow_cache: bool,
+    /// Shadow Quality (`horizon-graphics.txt` `shadowQuality`), a multiplier on the pack's
+    /// shadow map resolution; one of `graphics::SHADOW_QUALITIES`, default 1.0.
+    pub shadow_quality: f32,
+    /// Max Shadow Distance in chunks (`horizon-graphics.txt` `maxShadowDistance`), 4..=32
+    /// step 4, default 32: how far terrain reaches into the shadow map.
+    pub max_shadow_distance: u32,
     /// Render distance in blocks (fog end).
     pub distance: f32,
     /// Full-detail terrain distance in blocks; distant LODs bypass the cave graph.
@@ -2011,6 +2017,9 @@ pub struct Renderer {
     mip_levels: u32,
     /// The mipmap levels sampled (the Mipmap Levels option), at most `mip_levels - 1`.
     mipmaps: u32,
+    /// Shadow Quality as a shader pack's `MC_SHADOW_QUALITY` gives it
+    /// (`set_pack_shadow_quality`).
+    pack_shadow_quality: f32,
     terrain_layout: wgpu::BindGroupLayout,
     /// terrain.wgsl's `SPRITE_ARRAYS` and `SPRITE_SPLIT`, for a shader pack's terrain.
     terrain_sprites: [f64; 2],
@@ -5263,6 +5272,7 @@ impl Renderer {
             sprite_views_generation: 0,
             mip_levels,
             mipmaps: mip_levels - 1,
+            pack_shadow_quality: 1.0,
             terrain_layout: bindings,
             terrain_sprites: sprite_constants.map(|(_, v)| v),
             sprite_split: split,
@@ -8113,9 +8123,18 @@ impl Renderer {
     }
     /// The macros this renderer gives shader packs: the GL extensions this device has
     /// (subgroups, when it has them), and the vendor, renderer and mipmap levels
+    /// Shadow Quality for the shader packs compiled from now on (`MC_SHADOW_QUALITY`). True
+    /// where it changed: a loaded pack was compiled with the old value.
+    pub fn set_pack_shadow_quality(&mut self, quality: f32) -> bool {
+        let changed = self.pack_shadow_quality != quality;
+        self.pack_shadow_quality = quality;
+        changed
+    }
+
     /// (`Macros::define_renderer`).
     pub fn define_pack_macros(&self, macros: &mut horizon_shaders::Macros) {
         macros.define_renderer(self.mipmaps);
+        define_shadow_quality(macros, self.pack_shadow_quality);
         if self.device.features().contains(wgpu::Features::SUBGROUP) {
             for ext in [
                 "basic",
@@ -14467,9 +14486,25 @@ fn want_packed_layout(
     has_flat && (!has_pack || pack_terrain_flat) && packed_on
 }
 
+/// OptiFine's `MC_SHADOW_QUALITY`: Shadow Quality, the multiplier on the shadow map's side, for
+/// a pack that sizes its own filtering by it. Written as a float literal ("0.5", "1.0").
+fn define_shadow_quality(macros: &mut horizon_shaders::Macros, quality: f32) {
+    macros.define("MC_SHADOW_QUALITY", format!("{quality:?}"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_quality_reaches_the_pack_as_mc_shadow_quality() {
+        let mut macros = horizon_shaders::Macros::standard();
+        assert_eq!(macros.get("MC_SHADOW_QUALITY"), Some("1.0"));
+        define_shadow_quality(&mut macros, 0.5);
+        assert_eq!(macros.get("MC_SHADOW_QUALITY"), Some("0.5"));
+        define_shadow_quality(&mut macros, 2.0);
+        assert_eq!(macros.get("MC_SHADOW_QUALITY"), Some("2.0"));
+    }
 
     #[test]
     fn flat_shader_pack_keeps_packed_layout() {

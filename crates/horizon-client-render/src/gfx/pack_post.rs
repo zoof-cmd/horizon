@@ -712,6 +712,9 @@ pub struct PackPost {
     passes: Vec<Pass>,
     /// Shadow cache for temporal reprojection.
     shadow_cache: ShadowCache,
+    /// The Shadow Quality the shadow targets were made at; `run` compares the frame's value
+    /// with it, and starts the pack over at the new one when the setting changes.
+    shadow_quality: f32,
     /// Immutable eligibility of the finalized shadow programs for temporal reuse.
     shadow_cache_eligible: bool,
     /// What draws terrain (`gbuffers_terrain` or its fallback), between `prepare` and `deferred`;
@@ -3266,6 +3269,9 @@ impl PackPost {
             .chain(hand.iter().map(|h| &h.0))
             .chain(&hand_water)
         };
+        // The first shadow map is made at the default quality; the first frame makes it again
+        // at the setting where that differs (`run`).
+        let shadow_quality = 1.0;
         let shadow_targets = shadow_formats.map(|f| {
             let shadow_passes = || every_pass().flat_map(|p| std::iter::once(p).chain(&p.compute));
             let colors = shadow_passes().fold(0u16, |m, p| {
@@ -3292,6 +3298,7 @@ impl PackPost {
                 storage,
                 copied,
                 image_sink,
+                shadow_quality,
             );
             notes.push(format!(
                 "shadow map {0}x{0} over {2} blocks, sunPathRotation {3}, shadowcolor buffers {colors:#b} (two textures: {4:#b}){1}",
@@ -3689,6 +3696,7 @@ impl PackPost {
                 u
             },
             shadow_cache: Default::default(),
+            shadow_quality,
             shadow_cache_eligible,
         };
         Ok((built, jobs))
@@ -5271,6 +5279,8 @@ impl PackPost {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         shadow.resolution.hash(&mut hasher);
+        frame.shadow_quality.to_bits().hash(&mut hasher);
+        frame.max_shadow_distance.hash(&mut hasher);
         shadow.distance.to_bits().hash(&mut hasher);
         shadow.render_mul.to_bits().hash(&mut hasher);
         shadow.interval.to_bits().hash(&mut hasher);
@@ -5365,6 +5375,17 @@ impl PackPost {
         pages: &[TerrainPage],
         terrain: &mut TerrainDraw<'_>,
     ) -> bool {
+        // Another Shadow Quality makes the shadow map at another size. Its textures are bound
+        // throughout the pack's passes, so the pack starts over as a freshly loaded one does,
+        // which makes the map again at the new size and forgets every bind group naming the
+        // old one; the setting changes rarely.
+        if self.shadow_quality != frame.shadow_quality {
+            self.shadow_quality = frame.shadow_quality;
+            if let Some(shadow) = &mut self.shadow_targets {
+                shadow.set_quality(frame.shadow_quality);
+            }
+            self.reset_history(device);
+        }
         if !self.fit(device, queue, size, window) {
             return false;
         }
