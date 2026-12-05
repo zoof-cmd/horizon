@@ -209,9 +209,13 @@ pub(super) async fn open_adapter(
     // (`MC_GL_KHR_shader_subgroup_*`); storage buffers in vertex shaders, clearing and
     // atomics on images: their buffers and images. Filtering 32-bit float textures: shader
     // packs' RGBA32F buffers, which GL filters and mipmaps. Count draws: GPU culling's (`gpu_culling`).
+    // FSR asks for the richest resource set this adapter can grant, or its core set;
+    // an adapter without even that keeps TAA as the only temporal upscaler.
+    let fsr = sp_fidelity_wgpu::features_for(adapter.features()).unwrap_or_default();
     let features = timing::GpuTimer::features(adapter)
         | pack_timing::PassTiming::features(adapter)
         | cull::Cull::features(adapter)
+        | fsr
         | oit::features(adapter)
         | super::rt::query::features(adapter, needs.rays)
         | mesh_shader::features(adapter)
