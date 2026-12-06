@@ -4832,7 +4832,11 @@ impl PackPost {
 
     /// Whether the pack has a `final` pass, which draws its picture.
     pub fn has_final(&self) -> bool {
-        self.passes.iter().any(|p| p.group == Group::Final)
+        // A compute-only `final` draws no picture of its own: FSR would get none to rebuild,
+        // and its jitter would show.
+        self.passes
+            .iter()
+            .any(|p| p.group == Group::Final && !matches!(p.pipeline, Pipeline::Compute { .. }))
     }
 
     /// depthtex0 as this frame left it (GL's rows and window depth), for FSR 3.1 and frame
