@@ -392,28 +392,22 @@ fn copy_indexed(
         if !preverified && later_asset(name) && !source.is_file() {
             return Ok(None);
         }
-        let import = crate::files::Import::stage(
-            &source,
-            &destination,
-            hash,
-            "sha1",
-            preverified,
-        )
-        .map_err(|error| {
-            if !source.is_file() {
-                format!(
-                    "Missing asset object {}. Play the pinned version once in your launcher.",
-                    source.display()
-                )
-            } else if error.contains(" is not the pinned file:") {
-                format!(
-                    "Corrupt asset object {}; let the launcher repair it: {error}",
-                    source.display()
-                )
-            } else {
-                error
-            }
-        })?;
+        let import = crate::files::Import::stage(&source, &destination, hash, "sha1", preverified)
+            .map_err(|error| {
+                if !source.is_file() {
+                    format!(
+                        "Missing asset object {}. Play the pinned version once in your launcher.",
+                        source.display()
+                    )
+                } else if error.contains(" is not the pinned file:") {
+                    format!(
+                        "Corrupt asset object {}; let the launcher repair it: {error}",
+                        source.display()
+                    )
+                } else {
+                    error
+                }
+            })?;
         Ok(Some((import, destination, size)))
     })?;
     // Check the entire set before replacing any placeholders: a missing late face

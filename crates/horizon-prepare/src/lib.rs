@@ -863,7 +863,8 @@ fn steps(
     run.stage();
     let block_tags = "data/minecraft/tags/block/";
     let tags = json_resources(&mut open_zip(&run.server)?, block_tags)?;
-    if run.server != run.client && tags != json_resources(&mut open_zip(&run.client)?, block_tags)? {
+    if run.server != run.client && tags != json_resources(&mut open_zip(&run.client)?, block_tags)?
+    {
         return Err("Reference block tags disagree".into());
     }
     write_json(&root.join("block-tags.json"), &tags)?;

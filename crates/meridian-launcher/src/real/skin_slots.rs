@@ -305,7 +305,11 @@ mod tests {
         store
             .save(&root, &steve, 5, png_six.clone(), false, || None)
             .unwrap();
-        assert!(store.save(&root, &steve, SKIN_SLOTS, png_six.clone(), false, || None).is_err());
+        assert!(
+            store
+                .save(&root, &steve, SKIN_SLOTS, png_six.clone(), false, || None)
+                .is_err()
+        );
 
         let reloaded = Store::default().get(&root, &steve, || None);
         assert!(!reloaded[0].as_ref().unwrap().worn);

@@ -268,9 +268,7 @@ pub fn set_save_screenshot(save: fn(&str) -> bool) {
 
 /// Copies a PNG screenshot into the system Pictures/Armorizon gallery (MediaStore on Android 10+).
 pub fn save_screenshot(path: &str) -> bool {
-    SAVE_SCREENSHOT
-        .get()
-        .is_some_and(|platform| platform(path))
+    SAVE_SCREENSHOT.get().is_some_and(|platform| platform(path))
 }
 
 /// Armorizon: how the platform puts text on the clipboard (`ArmorizonActivity.copyText`).
@@ -405,7 +403,9 @@ pub fn set_exit_reasons(reasons: fn() -> String) {
 
 /// Why the app's earlier processes ended, one per line; empty where the platform keeps no record.
 pub fn exit_reasons() -> String {
-    EXIT_REASONS.get().map_or_else(String::new, |platform| platform())
+    EXIT_REASONS
+        .get()
+        .map_or_else(String::new, |platform| platform())
 }
 
 /// Armorizon: ahead-of-time wasm mod cache hooks (`horizon_mod_wasm`), set by `meridian-android`

@@ -349,9 +349,7 @@ pub(crate) fn apply_with_caps(
                         let capped = caps
                             .get(d.name)
                             .and_then(|&cap| capped_value(candidate, cap));
-                        let replacement = capped
-                            .as_deref()
-                            .or_else(|| want.map(String::as_str))?;
+                        let replacement = capped.as_deref().or_else(|| want.map(String::as_str))?;
                         if replacement == value {
                             return None;
                         }
@@ -378,7 +376,11 @@ pub(crate) fn apply_with_caps(
 }
 
 fn capped_value(now: &str, cap: f64) -> Option<String> {
-    let value = now.trim().trim_end_matches(['f', 'F']).parse::<f64>().ok()?;
+    let value = now
+        .trim()
+        .trim_end_matches(['f', 'F'])
+        .parse::<f64>()
+        .ok()?;
     (value > cap).then(|| {
         if now.contains('.') {
             format!("{cap:?}")

@@ -286,11 +286,9 @@ impl Downloader {
         let mut random = [0; 8];
         let _ = getrandom::fill(&mut random);
         let jitter = u64::from_ne_bytes(random) % 251;
-        tokio::time::sleep(
-            after.min(MAX_RETRY_AFTER).max(Duration::from_millis(
-                (250u64.saturating_mul(1u64 << attempt.min(7)) + jitter).min(30_000),
-            )),
-        )
+        tokio::time::sleep(after.min(MAX_RETRY_AFTER).max(Duration::from_millis(
+            (250u64.saturating_mul(1u64 << attempt.min(7)) + jitter).min(30_000),
+        )))
         .await;
     }
 
@@ -529,7 +527,9 @@ impl Downloader {
         let start = Instant::now();
         let mut fetched = false;
         // Retries and the single-stream fallback fetch bytes again: never report more than `size`.
-        let capped = on_bytes.zip(artifact.size).map(|(cb, size)| cap_progress(cb, size));
+        let capped = on_bytes
+            .zip(artifact.size)
+            .map(|(cb, size)| cap_progress(cb, size));
         let on_bytes = capped.as_ref().or(on_bytes);
         let operation = async {
             if !artifact.checksum.valid_format() {
@@ -966,13 +966,19 @@ mod tests {
     fn temp_dir(tag: &str) -> PathBuf {
         let mut nonce = [0; 8];
         getrandom::fill(&mut nonce).unwrap();
-        let dir = std::env::temp_dir().join(format!("meridian-dl-{tag}-{:016x}", u64::from_ne_bytes(nonce)));
+        let dir = std::env::temp_dir().join(format!(
+            "meridian-dl-{tag}-{:016x}",
+            u64::from_ne_bytes(nonce)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
-    async fn serve_payload(payload: Vec<u8>, support_range: bool) -> (String, tokio::task::JoinHandle<()>) {
+    async fn serve_payload(
+        payload: Vec<u8>,
+        support_range: bool,
+    ) -> (String, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
@@ -1003,7 +1009,8 @@ mod tests {
                         }
                     }
                     if support_range
-                        && let Some(spec) = range_hdr.and_then(|s| s.strip_prefix("bytes=").map(str::to_owned))
+                        && let Some(spec) =
+                            range_hdr.and_then(|s| s.strip_prefix("bytes=").map(str::to_owned))
                         && let Some((a, b)) = spec.split_once('-')
                     {
                         let start: usize = a.parse().unwrap();
@@ -1033,7 +1040,9 @@ mod tests {
     #[test]
     fn segmented_range_download_reassembles_and_verifies() {
         let dir = temp_dir("range");
-        let payload: Vec<u8> = (0..(2 * 1024 * 1024 + 137)).map(|i| (i % 251) as u8).collect();
+        let payload: Vec<u8> = (0..(2 * 1024 * 1024 + 137))
+            .map(|i| (i % 251) as u8)
+            .collect();
         let sha256 = format!("{:x}", sha2::Sha256::digest(&payload));
         let dest = dir.join("out.bin");
         let config = Config {
@@ -1052,7 +1061,9 @@ mod tests {
                 size: Some(payload.len() as u64),
                 allow_redirects: false,
             };
-            let res = dl.download_one(&artifact, &AtomicBool::new(false), None).await;
+            let res = dl
+                .download_one(&artifact, &AtomicBool::new(false), None)
+                .await;
             server.abort();
             res
         })
@@ -1084,7 +1095,9 @@ mod tests {
                 size: Some(payload.len() as u64),
                 allow_redirects: false,
             };
-            let res = dl.download_one(&artifact, &AtomicBool::new(false), None).await;
+            let res = dl
+                .download_one(&artifact, &AtomicBool::new(false), None)
+                .await;
             server.abort();
             res
         })
@@ -1109,7 +1122,9 @@ mod tests {
                 size: Some(4096),
                 allow_redirects: false,
             };
-            let res = dl.download_one(&artifact, &AtomicBool::new(false), None).await;
+            let res = dl
+                .download_one(&artifact, &AtomicBool::new(false), None)
+                .await;
             server.abort();
             res
         })

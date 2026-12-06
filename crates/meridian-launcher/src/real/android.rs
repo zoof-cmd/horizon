@@ -1,5 +1,5 @@
-use crate::downloads::{self, Artifact, CANCELLED, Checksum, ProgressFn};
 use super::{AtomicBool, Path, sources};
+use crate::downloads::{self, Artifact, CANCELLED, Checksum, ProgressFn};
 use horizon_prepare::java::Jdk;
 use std::{
     ffi::{CStr, OsStr, OsString},
@@ -284,9 +284,8 @@ fn open_jdk(root: &Path, native: &Path, helper: PathBuf) -> Result<Jdk, String> 
     let runtime = root.join(".local/java25");
     let temp = root.join(".local/launcher-tmp");
     fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
-    let libraries =
-        std::env::join_paths([runtime.join("lib"), native.to_path_buf()])
-            .map_err(|e| e.to_string())?;
+    let libraries = std::env::join_paths([runtime.join("lib"), native.to_path_buf()])
+        .map_err(|e| e.to_string())?;
     let env = [
         ("JAVA_HOME", runtime.clone().into_os_string()),
         (

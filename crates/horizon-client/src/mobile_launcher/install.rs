@@ -262,7 +262,10 @@ impl MobileLauncher {
         let btn_gap = 8.0;
         let cancel_lbl = tr("Cancel Install");
         let min_lbl = tr("Minimize");
-        let raw_cancel_w = ui.ro().measure(Face::Medium, ui_theme::sizes().ui, cancel_lbl) + 24.0;
+        let raw_cancel_w = ui
+            .ro()
+            .measure(Face::Medium, ui_theme::sizes().ui, cancel_lbl)
+            + 24.0;
         let raw_min_w = ui.ro().measure(Face::Medium, ui_theme::sizes().ui, min_lbl) + 24.0;
         let cancel_w = raw_cancel_w.clamp(92.0, (inner_w - btn_gap - 72.0).max(80.0));
         let min_w = raw_min_w.clamp(72.0, (inner_w - btn_gap - cancel_w).max(60.0));
@@ -358,7 +361,10 @@ impl MobileLauncher {
         let btn_y = cy_top + card_h - pad_y - btn_h;
         let btn_gap = 8.0;
         let close_lbl = tr("Close");
-        let close_w = (ui.ro().measure(Face::Medium, ui_theme::sizes().ui, close_lbl) + 28.0)
+        let close_w = (ui
+            .ro()
+            .measure(Face::Medium, ui_theme::sizes().ui, close_lbl)
+            + 28.0)
             .clamp(76.0, (inner_w * 0.42).max(76.0));
         let retry_w = (inner_w - btn_gap - close_w).max(90.0);
         draw_button(

@@ -633,9 +633,7 @@ fn std_member_path(
     }
 }
 
-fn selected_wasm_packages(
-    game_dir: &Path,
-) -> Vec<horizon_mod_package::selection::SelectedPackage> {
+fn selected_wasm_packages(game_dir: &Path) -> Vec<horizon_mod_package::selection::SelectedPackage> {
     let enabled = horizon_mod_package::mod_list::ModList::load(game_dir).enabled;
     horizon_mod_package::selection::content_packages(game_dir, &enabled, &[])
         .filter(|selected| selected.package.manifest.wasm.is_some())
@@ -672,7 +670,10 @@ fn installed_needs_compile_with(game_dir: &Path, std_path: Option<PathBuf>) -> b
     let cache_dir = cache_root(game_dir);
     let has_cached = |bytes: &[u8]| {
         cache_dir
-            .join(format!("{}.cwasm", module_cache::ModuleCache::key(&engine, bytes)))
+            .join(format!(
+                "{}.cwasm",
+                module_cache::ModuleCache::key(&engine, bytes)
+            ))
             .is_file()
     };
     if !has_cached(&std) {
@@ -1031,7 +1032,10 @@ mod tests {
         let hmod = horizon_mod_package::Package::write_files(
             &manifest,
             &[
-                ("Cargo.toml", b"[package]\nname='zoom_precompile'\nversion='0.1.0'\n"),
+                (
+                    "Cargo.toml",
+                    b"[package]\nname='zoom_precompile'\nversion='0.1.0'\n",
+                ),
                 ("src/lib.rs", b""),
                 ("mod.wasm", &mod_bytes),
             ],
@@ -1040,7 +1044,10 @@ mod tests {
         std::fs::write(mods_dir.join("zoom_precompile.hmod"), hmod).unwrap();
 
         // Off in horizon-mods.txt -> nothing to compile.
-        assert!(!installed_needs_compile_with(&game_dir, Some(std_path.clone())));
+        assert!(!installed_needs_compile_with(
+            &game_dir,
+            Some(std_path.clone())
+        ));
 
         // Enabled -> needs compile until precompiled into .horizon-cache/wasm.
         std::fs::write(
@@ -1048,7 +1055,10 @@ mod tests {
             "mod.zoom_precompile:true\n",
         )
         .unwrap();
-        assert!(installed_needs_compile_with(&game_dir, Some(std_path.clone())));
+        assert!(installed_needs_compile_with(
+            &game_dir,
+            Some(std_path.clone())
+        ));
         let cache = module_cache::ModuleCache::new(game_dir.join(module_cache::CACHE_DIR));
         precompile_installed_with(&game_dir, Some(std_path.clone()), cache);
         assert!(!installed_needs_compile_with(&game_dir, Some(std_path)));

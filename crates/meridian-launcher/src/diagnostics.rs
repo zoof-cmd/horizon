@@ -64,7 +64,10 @@ pub struct Hide<'a> {
 // ponytail: a host name with neither a dot nor a port stays; add Starling's domain pass if
 // reports show them. Names match as whole words only, so one inside a longer word stays.
 pub fn redact(text: &str, hide: &Hide) -> String {
-    text.lines().map(|line| redact_line(line, hide)).collect::<Vec<_>>().join("\n")
+    text.lines()
+        .map(|line| redact_line(line, hide))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn redact_line(line: &str, hide: &Hide) -> String {
@@ -169,7 +172,17 @@ fn is_server(text: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
     let source = matches!(
         host.rsplit('.').next().unwrap_or_default(),
-        "rs" | "so" | "java" | "json" | "toml" | "txt" | "log" | "wgsl" | "zip" | "apk" | "png" | "dex"
+        "rs" | "so"
+            | "java"
+            | "json"
+            | "toml"
+            | "txt"
+            | "log"
+            | "wgsl"
+            | "zip"
+            | "apk"
+            | "png"
+            | "dex"
     );
     port && name && !source && (host == "localhost" || host.contains('.'))
 }
@@ -186,7 +199,9 @@ fn replace_uuids(text: &str) -> String {
             i += n;
             continue;
         }
-        let Some(c) = text[i..].chars().next() else { break };
+        let Some(c) = text[i..].chars().next() else {
+            break;
+        };
         out.push(c);
         i += c.len_utf8();
     }
@@ -197,7 +212,11 @@ fn uuid_len(b: &[u8]) -> Option<usize> {
     let ends = |n: usize| b.len() == n || !b[n].is_ascii_alphanumeric();
     if b.len() >= 36
         && b[..36].iter().enumerate().all(|(i, c)| {
-            if matches!(i, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_hexdigit() }
+            if matches!(i, 8 | 13 | 18 | 23) {
+                *c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
         })
         && ends(36)
     {
@@ -231,7 +250,9 @@ fn crash_reports(root: &Path, n: usize) -> Vec<PathBuf> {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Writes the diagnostic ZIP into [`dir`] and returns its path. `extras` are files the platform
@@ -249,7 +270,8 @@ pub fn export(root: &Path, extras: &[(&str, String)], hide: &Hide) -> Result<Pat
     }
     let path = folder.join(format!("{PREFIX}{}.zip", now()));
     let stage = path.with_extension("partial");
-    if let Err(error) = write_zip(root, extras, hide, &stage).and_then(|()| fs::rename(&stage, &path))
+    if let Err(error) =
+        write_zip(root, extras, hide, &stage).and_then(|()| fs::rename(&stage, &path))
     {
         let _ = fs::remove_file(&stage);
         return Err(error.to_string());
@@ -260,12 +282,16 @@ pub fn export(root: &Path, extras: &[(&str, String)], hide: &Hide) -> Result<Pat
         .map(|e| e.path())
         .filter(|p| {
             p.extension().is_some_and(|x| x == "zip")
-                && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(PREFIX))
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(PREFIX))
         })
         .collect();
     // Oldest first by the time in the name (a text sort puts 9 after 10).
     old.sort_by_key(|p| {
-        let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
         stem.trim_start_matches(PREFIX).parse::<u64>().unwrap_or(0)
     });
     let excess = old.len().saturating_sub(KEEP);
@@ -275,27 +301,25 @@ pub fn export(root: &Path, extras: &[(&str, String)], hide: &Hide) -> Result<Pat
     Ok(path)
 }
 
-fn write_zip(
-    root: &Path,
-    extras: &[(&str, String)],
-    hide: &Hide,
-    stage: &Path,
-) -> io::Result<()> {
+fn write_zip(root: &Path, extras: &[(&str, String)], hide: &Hide, stage: &Path) -> io::Result<()> {
     let mut archive = zip::ZipWriter::new(fs::File::create(stage)?);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .large_file(false);
     let mut included = Vec::new();
     let mut add = |name: String, text: &str| -> io::Result<()> {
-        archive.start_file(&name, options).map_err(io::Error::other)?;
+        archive
+            .start_file(&name, options)
+            .map_err(io::Error::other)?;
         archive.write_all(text.as_bytes())?;
         included.push(name);
         Ok(())
     };
     let mut files = vec![(root.join("logs/latest.log"), "latest.log".to_owned())];
     for report in crash_reports(root, CRASH_REPORTS) {
-        let name =
-            report.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let name = report
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         files.push((report, format!("crash-reports/{name}")));
     }
     for (file, name) in files {
@@ -315,7 +339,9 @@ fn write_zip(
         "included": included,
         "note": "Logs are bounded tails with best-effort redaction. Review before sharing. No accounts, settings or worlds are included.",
     });
-    archive.start_file("manifest.json", options).map_err(io::Error::other)?;
+    archive
+        .start_file("manifest.json", options)
+        .map_err(io::Error::other)?;
     archive.write_all(manifest.to_string().as_bytes())?;
     archive.finish().map_err(io::Error::other)?;
     Ok(())
@@ -326,13 +352,19 @@ mod tests {
     use super::*;
 
     fn names() -> (Vec<String>, Vec<String>) {
-        (vec!["Steve_77".into(), "alex@mail.test".into()], vec!["My Pack".into()])
+        (
+            vec!["Steve_77".into(), "alex@mail.test".into()],
+            vec!["My Pack".into()],
+        )
     }
 
     #[test]
     fn redaction_hides_each_kind_and_keeps_the_rest() {
         let (players, profiles) = names();
-        let hide = Hide { players: &players, profiles: &profiles };
+        let hide = Hide {
+            players: &players,
+            profiles: &profiles,
+        };
         let log = "[12:00:01] started file.rs:123 horizon_client::game 1.2.3\n\
                    got access_token abc\n\
                    Steve_77 joined; Steve_777 stays\n\
@@ -361,7 +393,10 @@ mod tests {
     #[test]
     fn redaction_drops_token_and_jwt_lines_and_ignores_name_case() {
         let (players, profiles) = names();
-        let hide = Hide { players: &players, profiles: &profiles };
+        let hide = Hide {
+            players: &players,
+            profiles: &profiles,
+        };
         let log = "auth token ok\nsession id 12\nx eyJhbGciOi y\nSTEVE_77 and steve_77 left";
         assert_eq!(
             redact(log, &hide),
@@ -376,7 +411,11 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("logs")).unwrap();
         fs::create_dir_all(root.join("crash-reports")).unwrap();
-        fs::write(root.join("logs/latest.log"), "line\npassword=hunter2\nSteve_77 here\n").unwrap();
+        fs::write(
+            root.join("logs/latest.log"),
+            "line\npassword=hunter2\nSteve_77 here\n",
+        )
+        .unwrap();
         fs::write(root.join("crash-reports/crash-1.txt"), "boom").unwrap();
         fs::write(root.join("launcher-account.json"), "secret").unwrap();
         fs::write(root.join("launch-session.json"), "secret").unwrap();
@@ -386,7 +425,10 @@ mod tests {
             fs::write(dir(&root).join(format!("{PREFIX}{stamp}.zip")), b"old").unwrap();
         }
         let (players, profiles) = names();
-        let hide = Hide { players: &players, profiles: &profiles };
+        let hide = Hide {
+            players: &players,
+            profiles: &profiles,
+        };
         let extras = [("android-exits.txt", "exit by Steve_77".to_owned())];
         let path = export(&root, &extras, &hide).unwrap();
         let mut zip = zip::ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
@@ -394,17 +436,31 @@ mod tests {
         files.sort();
         assert_eq!(
             files,
-            ["android-exits.txt", "crash-reports/crash-1.txt", "latest.log", "manifest.json"]
+            [
+                "android-exits.txt",
+                "crash-reports/crash-1.txt",
+                "latest.log",
+                "manifest.json"
+            ]
         );
         let mut log = String::new();
-        zip.by_name("latest.log").unwrap().read_to_string(&mut log).unwrap();
+        zip.by_name("latest.log")
+            .unwrap()
+            .read_to_string(&mut log)
+            .unwrap();
         assert_eq!(log, "line\n[private log line removed]\n<player> here");
         let mut exits = String::new();
-        zip.by_name("android-exits.txt").unwrap().read_to_string(&mut exits).unwrap();
+        zip.by_name("android-exits.txt")
+            .unwrap()
+            .read_to_string(&mut exits)
+            .unwrap();
         assert_eq!(exits, "exit by <player>");
         let left: Vec<_> = fs::read_dir(dir(&root)).unwrap().flatten().collect();
         assert_eq!(left.len(), KEEP);
-        assert!(left.iter().all(|e| e.path().extension().is_some_and(|x| x == "zip")));
+        assert!(
+            left.iter()
+                .all(|e| e.path().extension().is_some_and(|x| x == "zip"))
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -173,7 +173,8 @@ fn decode_art(png: &[u8]) -> Option<crate::CapeArt> {
         Some(rgba.into())
     };
     let mut edges = Vec::with_capacity(52 * 4);
-    for (x, y) in (1..17).map(|y| (0, y))
+    for (x, y) in (1..17)
+        .map(|y| (0, y))
         .chain((1..17).map(|y| (11, y)))
         .chain((1..11).map(|x| (x, 0)))
         .chain((11..21).map(|x| (x, 0)))
@@ -278,7 +279,9 @@ pub(crate) fn change(
     if v.get("capes").is_some() {
         return profile_capes(&v, uuid);
     }
-    owned.iter_mut().for_each(|c| c.active = Some(c.id.as_str()) == id);
+    owned
+        .iter_mut()
+        .for_each(|c| c.active = Some(c.id.as_str()) == id);
     Ok(owned)
 }
 
@@ -424,7 +427,8 @@ mod tests {
             assert_eq!(&art.inner_rgba[..4], &[12 * scale, scale, 7, 255]);
             assert_eq!(&art.inner_rgba[636..], &[21 * scale, 16 * scale, 7, 255]);
             assert_eq!(art.edge_rgba.len(), 52 * 4);
-            let positions = (1..17).map(|y| (0, y))
+            let positions = (1..17)
+                .map(|y| (0, y))
                 .chain((1..17).map(|y| (11, y)))
                 .chain((1..11).map(|x| (x, 0)))
                 .chain((11..21).map(|x| (x, 0)));
@@ -442,7 +446,11 @@ mod tests {
     fn artwork_pending_only_while_a_worker_is_loading() {
         let cache = ArtCache::default();
         assert!(!cache.pending());
-        cache.0.lock().unwrap().push(("texture".into(), ArtStatus::Loading));
+        cache
+            .0
+            .lock()
+            .unwrap()
+            .push(("texture".into(), ArtStatus::Loading));
         assert!(cache.pending());
         cache.0.lock().unwrap()[0].1 = ArtStatus::RetryAt(std::time::Instant::now());
         assert!(!cache.pending());

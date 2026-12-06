@@ -281,9 +281,7 @@ pub(super) async fn open_adapter(
     log::info!(
         "Horizon renderer: {} timestamp queries: adapter offers {}, device has {}",
         info.name,
-        adapter
-            .features()
-            .contains(wgpu::Features::TIMESTAMP_QUERY),
+        adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY),
         device.features().contains(wgpu::Features::TIMESTAMP_QUERY),
     );
     let device_lost = Arc::new(std::sync::atomic::AtomicBool::new(false));

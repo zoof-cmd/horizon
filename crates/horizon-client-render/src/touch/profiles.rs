@@ -37,10 +37,7 @@ pub fn sanitize_profile_name(raw: &str) -> Option<String> {
     let trimmed = trimmed
         .trim_matches(|c: char| c == ' ' || c == '.')
         .to_owned();
-    if trimmed.is_empty()
-        || trimmed.contains("..")
-        || trimmed.eq_ignore_ascii_case("default")
-    {
+    if trimmed.is_empty() || trimmed.contains("..") || trimmed.eq_ignore_ascii_case("default") {
         return None;
     }
     Some(trimmed)

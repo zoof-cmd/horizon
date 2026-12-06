@@ -582,8 +582,7 @@ impl TouchControls {
         };
         editor.error = None;
         for ch in text.chars() {
-            if ch.is_control()
-                || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
             {
                 continue;
             }
@@ -1060,7 +1059,11 @@ impl TouchControls {
         let Some(editor) = &self.editor else { return };
         b.fill(a, 0.0, 0.0, b.width, b.height, theme::SCRIM);
 
-        let error_shown = editor.popup.is_none().then_some(()).and(editor.error.as_deref());
+        let error_shown = editor
+            .popup
+            .is_none()
+            .then_some(())
+            .and(editor.error.as_deref());
         let title = error_shown.unwrap_or(if editor.picking {
             "Pick a key to add"
         } else if editor.profiles_page {
@@ -1128,7 +1131,9 @@ impl TouchControls {
                 label_left(b, a, [x + 0.015, y, w - 0.23, h], row.name(), u32::MAX);
                 match row.switch(&self.settings) {
                     Some(true) => plate_primary(b, a, row_switch(rect), &row.text(&self.settings)),
-                    Some(false) => plate_disabled(b, a, row_switch(rect), &row.text(&self.settings)),
+                    Some(false) => {
+                        plate_disabled(b, a, row_switch(rect), &row.text(&self.settings))
+                    }
                     None => {
                         if row.can_step(&self.settings, false) {
                             plate_secondary(b, a, row_minus(rect), "−");
@@ -1256,7 +1261,13 @@ fn draw_popup(b: &mut HudBatch, a: &HudAtlas, editor: &Editor) {
         }
         Popup::ConfirmDiscard => {
             panel_box(b, a, DIALOG_CONFIRM, theme::CARD, theme::BORDER, true);
-            label(b, a, [0.27, 0.315, 0.46, 0.08], "Discard changes?", u32::MAX);
+            label(
+                b,
+                a,
+                [0.27, 0.315, 0.46, 0.08],
+                "Discard changes?",
+                u32::MAX,
+            );
             label(
                 b,
                 a,
@@ -1269,7 +1280,13 @@ fn draw_popup(b: &mut HudBatch, a: &HudAtlas, editor: &Editor) {
         }
         Popup::SavePrompt => {
             panel_box(b, a, DIALOG_CONFIRM, theme::CARD, theme::BORDER, true);
-            label(b, a, [0.27, 0.315, 0.46, 0.08], "Save to a profile?", u32::MAX);
+            label(
+                b,
+                a,
+                [0.27, 0.315, 0.46, 0.08],
+                "Save to a profile?",
+                u32::MAX,
+            );
             label(
                 b,
                 a,
@@ -1282,7 +1299,13 @@ fn draw_popup(b: &mut HudBatch, a: &HudAtlas, editor: &Editor) {
         }
         Popup::ConfirmOverwrite { name, .. } => {
             panel_box(b, a, DIALOG_CONFIRM, theme::CARD, theme::BORDER, true);
-            label(b, a, [0.27, 0.315, 0.46, 0.08], "Overwrite profile?", u32::MAX);
+            label(
+                b,
+                a,
+                [0.27, 0.315, 0.46, 0.08],
+                "Overwrite profile?",
+                u32::MAX,
+            );
             let msg = format!("Replace '{name}' with this layout?");
             label(b, a, [0.26, 0.405, 0.48, 0.07], &msg, theme::MUTED_TEXT);
             plate_secondary(b, a, CONFIRM_LEFT, "Cancel");
@@ -1298,7 +1321,13 @@ fn draw_popup(b: &mut HudBatch, a: &HudAtlas, editor: &Editor) {
         }
         Popup::NewProfile { name, .. } => {
             panel_box(b, a, DIALOG_NEW_PROFILE, theme::CARD, theme::BORDER, true);
-            label(b, a, [0.27, 0.055, 0.46, 0.065], "New layout profile", u32::MAX);
+            label(
+                b,
+                a,
+                [0.27, 0.055, 0.46, 0.065],
+                "New layout profile",
+                u32::MAX,
+            );
             let (sub, sub_color) = match editor.error.as_deref() {
                 Some(err) => (err, theme::ERROR_TEXT),
                 None => ("Tap name below to edit", theme::ACCENT_TEXT),
@@ -1562,7 +1591,12 @@ mod tests {
                 pressed,
                 u32::MAX,
             );
-            let from = |u: f32| batch.vertices.iter().any(|v| (u..u + 1.0).contains(&v.uv[0]));
+            let from = |u: f32| {
+                batch
+                    .vertices
+                    .iter()
+                    .any(|v| (u..u + 1.0).contains(&v.uv[0]))
+            };
             (from(20.0), from(30.0), from(40.0), batch.vertices.len())
         };
         let (normal, pressed, close, _) = draw("B", true, false);
@@ -1707,10 +1741,8 @@ mod tests {
 
     #[test]
     fn reset_discard_and_save_to_profile_flows_confirm_and_persist() {
-        let dir = std::env::temp_dir().join(format!(
-            "meridian-touch-popups-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("meridian-touch-popups-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(FILE);
@@ -1725,7 +1757,10 @@ mod tests {
         // Reset layout requires confirmation; Cancel closes popup, Confirm resets.
         tap(&mut t, &path, editor_center(Action::Reset));
         tap(&mut t, &path, center(CONFIRM_LEFT));
-        assert_eq!(t.settings.layouts[0][Control::Jump as usize].center, [0.55, 0.55]);
+        assert_eq!(
+            t.settings.layouts[0][Control::Jump as usize].center,
+            [0.55, 0.55]
+        );
         tap(&mut t, &path, editor_center(Action::Reset));
         tap(&mut t, &path, center(CONFIRM_RIGHT));
         assert_eq!(

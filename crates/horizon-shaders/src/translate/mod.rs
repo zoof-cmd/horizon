@@ -884,8 +884,7 @@ fn float_output(decl: &str) -> Option<String> {
     let mut words = decl.trim_end_matches(';').split_whitespace().rev();
     let name = words.next()?;
     let ty = words.next()?;
-    let plain =
-        scan::is_ident(name) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let plain = scan::is_ident(name) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     (matches!(ty, "float" | "vec2" | "vec3" | "vec4") && plain).then(|| name.to_owned())
 }
 

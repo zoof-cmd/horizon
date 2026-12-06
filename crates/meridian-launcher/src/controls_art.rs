@@ -53,7 +53,10 @@ pub fn fetch(resources: &Path) -> Result<usize, String> {
         } else {
             format!(
                 "resource_pack/textures/{}",
-                entry.source.as_deref().ok_or("A control texture has no source.")?
+                entry
+                    .source
+                    .as_deref()
+                    .ok_or("A control texture has no source.")?
             )
         };
         let url = format!(
@@ -165,7 +168,10 @@ mod tests {
     #[test]
     fn the_pinned_list_is_valid_and_names_the_controls_drawn() {
         let manifest = manifest().unwrap();
-        assert_eq!(manifest.revision, "46ba6ea985fb5a92d79a9419198f10dda14c199d");
+        assert_eq!(
+            manifest.revision,
+            "46ba6ea985fb5a92d79a9419198f10dda14c199d"
+        );
         for name in [
             "controls/up.png",
             "controls/jump.png",
@@ -221,7 +227,8 @@ mod tests {
     fn prepared(art: &[&str]) -> std::path::PathBuf {
         let mut nonce = [0; 8];
         getrandom::fill(&mut nonce).unwrap();
-        let root = std::env::temp_dir().join(format!("meridian-art-{:016x}", u64::from_ne_bytes(nonce)));
+        let root =
+            std::env::temp_dir().join(format!("meridian-art-{:016x}", u64::from_ne_bytes(nonce)));
         fs::create_dir_all(root.join("assets/minecraft/textures/gui")).unwrap();
         fs::write(root.join("horizon-resources.json"), "{}").unwrap();
         fs::write(root.join("assets/minecraft/textures/gui/icons.png"), "x").unwrap();

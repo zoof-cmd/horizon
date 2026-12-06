@@ -73,10 +73,7 @@ pub struct ImportResult {
 pub fn import_json(json: &str) -> Result<ImportResult, String> {
     let parsed: CustomControls =
         serde_json::from_str(json).map_err(|e| format!("Invalid Pojav layout JSON: {e}"))?;
-    if parsed.controls.is_empty()
-        && parsed.drawers.is_empty()
-        && parsed.joysticks.is_empty()
-    {
+    if parsed.controls.is_empty() && parsed.drawers.is_empty() && parsed.joysticks.is_empty() {
         return Err("That file has no Pojav controls to import.".into());
     }
 
@@ -91,7 +88,10 @@ pub fn import_json(json: &str) -> Result<ImportResult, String> {
 
     let mut wasd_places = Vec::new();
     for ctrl in &flat {
-        if ctrl.keycodes.iter().any(|&k| matches!(k, 87 | 65 | 83 | 68))
+        if ctrl
+            .keycodes
+            .iter()
+            .any(|&k| matches!(k, 87 | 65 | 83 | 68))
             && let Some(place) = control_placement(ctrl)
         {
             wasd_places.push(place);
@@ -145,7 +145,10 @@ pub fn import_json(json: &str) -> Result<ImportResult, String> {
                 }
                 mapped_controls += 1;
             } else if let Some(key) = map_key_button(code) {
-                if !settings.keys[mode].iter().any(|existing| existing.key == key) {
+                if !settings.keys[mode]
+                    .iter()
+                    .any(|existing| existing.key == key)
+                {
                     settings.keys[mode].push(KeyButton {
                         key: key.to_owned(),
                         place,
@@ -281,7 +284,11 @@ fn map_key_button(code: i32) -> Option<&'static str> {
 }
 
 fn control_placement(ctrl: &ControlData) -> Option<Placement> {
-    let width_px = ctrl.width.filter(|w| w.is_finite() && *w > 0.0).unwrap_or(50.0) * DENSITY;
+    let width_px = ctrl
+        .width
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .unwrap_or(50.0)
+        * DENSITY;
     let height_px = ctrl
         .height
         .filter(|h| h.is_finite() && *h > 0.0)
@@ -290,7 +297,10 @@ fn control_placement(ctrl: &ControlData) -> Option<Placement> {
     let x_px = eval_dynamic(&ctrl.dynamic_x, width_px, height_px)?;
     let y_px = eval_dynamic(&ctrl.dynamic_y, width_px, height_px)?;
     let mut place = Placement {
-        center: [(x_px + width_px * 0.5) / SCREEN_W, (y_px + height_px * 0.5) / SCREEN_H],
+        center: [
+            (x_px + width_px * 0.5) / SCREEN_W,
+            (y_px + height_px * 0.5) / SCREEN_H,
+        ],
         size: width_px.max(height_px) / SCREEN_H,
         opacity: ctrl.opacity.filter(|o| o.is_finite()).unwrap_or(0.65),
     };
@@ -477,10 +487,15 @@ mod tests {
 
     #[test]
     fn hostile_nesting_is_refused_instead_of_overflowing_the_stack() {
-        let deep = |open: &str, close: &str| format!("{}1{}", open.repeat(1_000_000), close.repeat(1_000_000));
+        let deep = |open: &str, close: &str| {
+            format!("{}1{}", open.repeat(1_000_000), close.repeat(1_000_000))
+        };
         assert_eq!(eval_dynamic(&deep("(", ")"), 100.0, 100.0), None);
         assert_eq!(eval_dynamic(&deep("dp(", ")"), 100.0, 100.0), None);
-        assert_eq!(eval_dynamic(&format!("{}1", "-".repeat(1_000_000)), 100.0, 100.0), None);
+        assert_eq!(
+            eval_dynamic(&format!("{}1", "-".repeat(1_000_000)), 100.0, 100.0),
+            None
+        );
         assert_eq!(eval_dynamic("((((1))))", 100.0, 100.0), Some(1.0));
     }
 

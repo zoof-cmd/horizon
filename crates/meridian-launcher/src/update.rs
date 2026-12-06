@@ -75,7 +75,9 @@ fn check_url(url: &str, current: &str) -> State {
         Ok(response) => response,
         Err(ureq::Error::Status(404, _)) => return State::NoRelease,
         Err(_) => {
-            return State::Unavailable("Could not check Armorizon releases. Try again later.".into());
+            return State::Unavailable(
+                "Could not check Armorizon releases. Try again later.".into(),
+            );
         }
     };
     let mut body = Vec::new();

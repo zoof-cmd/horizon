@@ -51,7 +51,8 @@ pub(crate) fn plan_game(
     log: &dyn Fn(String),
 ) -> Result<GamePlan, String> {
     let downloader = downloads::shared()?;
-    let fetch_json = |url: &str| downloads::run(downloader.metadata(url, MAX_JSON_DOWNLOAD, cancel));
+    let fetch_json =
+        |url: &str| downloads::run(downloader.metadata(url, MAX_JSON_DOWNLOAD, cancel));
     let v = &pins.version;
     let versions = dir.join("versions").join(v);
     let manifest_path = versions.join(format!("{v}.json"));
@@ -125,7 +126,12 @@ pub(crate) fn plan_game(
         allow_redirects: true,
     };
     downloads::run(downloader.download_one(&index_artifact, cancel, None))?;
-    let assets = build_assets(&read_json(&index_artifact.path)?, dir, Some(resources), false)?;
+    let assets = build_assets(
+        &read_json(&index_artifact.path)?,
+        dir,
+        Some(resources),
+        false,
+    )?;
     log(format!(
         "Downloading Minecraft {v} from Mojang: the game and {libraries} libraries"
     ));
@@ -355,7 +361,9 @@ mod tests {
             direct_verified: vec![dst.clone()],
         };
         let cancel = AtomicBool::new(false);
-        let verified = assets.download_paced(Arc::new(Pacer::new(1, 1)), &cancel, &cancel).unwrap();
+        let verified = assets
+            .download_paced(Arc::new(Pacer::new(1, 1)), &cancel, &cancel)
+            .unwrap();
         assert_eq!(fs::read(&dst).unwrap(), b"good");
         assert!(verified.contains(&dst));
         fs::remove_dir_all(dir).unwrap();
@@ -400,7 +408,8 @@ mod tests {
                 "minecraft/sounds/music/game/calm1.ogg": {"hash": music, "size": 14}
             }
         });
-        let direct = build_assets(&index, Path::new("cache"), Some(Path::new("res")), false).unwrap();
+        let direct =
+            build_assets(&index, Path::new("cache"), Some(Path::new("res")), false).unwrap();
         assert_eq!(direct.downloads.len(), 2);
         assert_eq!(direct.aliases.len(), 1);
         assert_eq!(direct.direct_verified.len(), 2);
@@ -410,7 +419,9 @@ mod tests {
         );
         assert_eq!(
             direct.downloads[1].path,
-            PathBuf::from("cache/assets/objects").join(&font[..2]).join(&font)
+            PathBuf::from("cache/assets/objects")
+                .join(&font[..2])
+                .join(&font)
         );
         // Music waits for after the first start.
         let later = build_assets(&index, Path::new("cache"), None, true).unwrap();

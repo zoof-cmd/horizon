@@ -93,10 +93,7 @@ fn srv_redirect(name: &str) -> Option<(String, u16)> {
 }
 
 /// `srv_redirect` with the DNS server source given (`None`: the system's).
-fn srv_redirect_with(
-    name: &str,
-    source: Option<fn() -> Vec<SocketAddr>>,
-) -> Option<(String, u16)> {
+fn srv_redirect_with(name: &str, source: Option<fn() -> Vec<SocketAddr>>) -> Option<(String, u16)> {
     let servers = source.map_or_else(dns::system_name_servers, |source| source());
     dns::query_srv(name, &servers, dns::SERVER_TIMEOUT)
 }

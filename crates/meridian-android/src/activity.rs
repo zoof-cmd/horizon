@@ -28,8 +28,13 @@ fn with_activity<R>(
 /// relative motion (`input.rs`).
 pub(crate) fn capture_pointer(capture: bool) {
     with_activity(|env, activity| {
-        env.call_method(activity, "capturePointer", "(Z)V", &[JValue::Bool(u8::from(capture))])
-            .map(drop)
+        env.call_method(
+            activity,
+            "capturePointer",
+            "(Z)V",
+            &[JValue::Bool(u8::from(capture))],
+        )
+        .map(drop)
     });
 }
 
@@ -37,8 +42,13 @@ pub(crate) fn capture_pointer(capture: bool) {
 pub(crate) fn open_link(url: &str) -> bool {
     with_activity(|env, activity| {
         let url = env.new_string(url)?;
-        env.call_method(activity, "openLink", "(Ljava/lang/String;)Z", &[JValue::Object(&url)])?
-            .z()
+        env.call_method(
+            activity,
+            "openLink",
+            "(Ljava/lang/String;)Z",
+            &[JValue::Object(&url)],
+        )?
+        .z()
     })
     .unwrap_or(false)
 }
@@ -123,8 +133,9 @@ pub(crate) fn safe_insets() -> [u32; 4] {
 pub(crate) fn exit_reasons() -> String {
     with_activity(|env, activity| {
         env.with_local_frame(4, |env| {
-            let text =
-                env.call_method(activity, "exitReasons", "()Ljava/lang/String;", &[])?.l()?;
+            let text = env
+                .call_method(activity, "exitReasons", "()Ljava/lang/String;", &[])?
+                .l()?;
             if text.is_null() {
                 return Ok(String::new());
             }
@@ -139,8 +150,13 @@ pub(crate) fn exit_reasons() -> String {
 pub(crate) fn share_file(path: &str) -> bool {
     with_activity(|env, activity| {
         let path = env.new_string(path)?;
-        env.call_method(activity, "shareFile", "(Ljava/lang/String;)Z", &[JValue::Object(&path)])?
-            .z()
+        env.call_method(
+            activity,
+            "shareFile",
+            "(Ljava/lang/String;)Z",
+            &[JValue::Object(&path)],
+        )?
+        .z()
     })
     .unwrap_or(false)
 }
@@ -178,7 +194,8 @@ pub(crate) fn tick() {
 /// `ArmorizonActivity.multicast`: takes or gives back the Wi-Fi multicast lock (LAN discovery).
 pub(crate) fn multicast(on: bool) {
     with_activity(|env, activity| {
-        env.call_method(activity, "multicast", "(Z)V", &[JValue::Bool(u8::from(on))]).map(drop)
+        env.call_method(activity, "multicast", "(Z)V", &[JValue::Bool(u8::from(on))])
+            .map(drop)
     });
 }
 

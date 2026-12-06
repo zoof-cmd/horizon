@@ -21,7 +21,9 @@ impl MobileLauncher {
     ) {
         let mut action = Some((ButtonId::CheckUpdates, tr("Check again")));
         let message = match self.updates.state() {
-            State::Idle => tr("Check the Armorizon release channel for a newer version.").to_owned(),
+            State::Idle => {
+                tr("Check the Armorizon release channel for a newer version.").to_owned()
+            }
             State::Checking => {
                 action = None;
                 tr("Checking for updates…").to_owned()

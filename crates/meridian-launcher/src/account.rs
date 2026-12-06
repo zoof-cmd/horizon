@@ -659,7 +659,9 @@ mod tests {
         let fixture = std::thread::spawn(move || {
             drop(listener.accept().unwrap().0);
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut reader = BufReader::new(&mut stream);
             let mut length = 0;
             loop {

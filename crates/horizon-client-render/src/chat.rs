@@ -1788,7 +1788,8 @@ impl ChatScreen {
     }
     /// The y a bottom-anchored suggestion list hangs from: above the input box.
     fn suggestions_anchor_y(&self) -> i32 {
-        self.custom_input_rect.map_or(self.height - 12, |r| r[1] - 6)
+        self.custom_input_rect
+            .map_or(self.height - 12, |r| r[1] - 6)
     }
     pub fn value(&self) -> &str {
         &self.input.value

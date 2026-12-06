@@ -685,8 +685,6 @@ mod frame_gen;
 pub use frame_export::{ExportFrame, FRAME_EXPORT_STALL_TIMEOUT};
 pub(crate) mod frame_targets;
 mod frustum;
-mod late_sky;
-mod solid_paths;
 mod gpu_culling;
 mod hdr;
 mod hdr_icc;
@@ -694,10 +692,12 @@ mod hdr_start;
 mod hdr_stats;
 pub(crate) mod hud_coverage;
 mod in_flight;
+mod late_sky;
 mod material_animate;
 #[cfg(test)]
 mod material_animation_tests;
 pub mod safe_start;
+mod solid_paths;
 pub use hdr::{Calibration as HdrCalibration, Output as HdrOutput};
 pub use output::{DisplayReading, EffectiveOutput, FrameConfiguration, FrameRequest};
 
@@ -3018,9 +3018,7 @@ impl Renderer {
                 );
             }
             (config, caps.present_modes, hdr_output)
-        } else if waits_for_window
-            && let Some(prev) = previous
-        {
+        } else if waits_for_window && let Some(prev) = previous {
             (
                 prev.config.clone(),
                 prev.present_modes.clone(),
@@ -9304,6 +9302,7 @@ impl Renderer {
                 }),
             );
             return self.present_frame(PresentFrame {
+                flat_frame: false,
                 frame,
                 overlay: Overlay {
                     real: true,
@@ -13786,6 +13785,7 @@ impl Renderer {
             hand_view_proj,
         };
         self.present_frame(PresentFrame {
+            flat_frame,
             frame,
             overlay,
             target_texture,
@@ -13812,6 +13812,7 @@ impl Renderer {
 
     fn present_frame(&mut self, present: PresentFrame<'_, '_>) -> Result<bool> {
         let PresentFrame {
+            flat_frame,
             frame,
             overlay,
             target_texture,
@@ -14680,6 +14681,7 @@ const NEAR_PLANE: f32 = 0.05;
 
 /// The inputs shared by world and GUI-only frames after preparing their color target.
 struct PresentFrame<'frame, 'data> {
+    flat_frame: bool,
     frame: &'frame Frame<'data>,
     overlay: Overlay,
     target_texture: wgpu::Texture,

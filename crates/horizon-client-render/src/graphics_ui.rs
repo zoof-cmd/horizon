@@ -9,8 +9,8 @@ use crate::{
     graphics::{
         EntityCullingMode, FarDetail, FrameGeneration, GpuCullingMode, GraphicsApi, HdrLook,
         HdrMode, HdrSetup as Setup, LeafCullingMode, MAX_RESOLUTION_SCALE, MIN_RESOLUTION_SCALE,
-        Overlay, Pacing, ParallelTickMode, ParticleCullingMode, PresentMode, Preset, RayTracingMode,
-        Upscaling,
+        Overlay, Pacing, ParallelTickMode, ParticleCullingMode, PresentMode, Preset,
+        RayTracingMode, Upscaling,
     },
     graphics_style::Cost,
     lang,
@@ -1492,6 +1492,7 @@ fn shown(item: Item, s: &Settings) -> bool {
         Item::Horizon(H::ShowCoordinates | H::ShowPaperDoll | H::BedrockChat) => {
             s.bedrock_hud_available
         }
+        Item::Extra(crate::extras::Item::Fullbright) => !s.fullbright_held,
         _ => true,
     }
 }
@@ -1581,12 +1582,20 @@ fn read(s: &Settings) -> impl std::fmt::Debug + '_ {
         &s.language,
         s.force_unicode,
     );
-    (&s.horizon, &s.extras, distances, frames, picture, window, (
-        s.bedrock_hud_available,
-        s.bedrock_hud_coordinates,
-        s.bedrock_hud_paper_doll,
-        s.bedrock_hud_chat_layout,
-    ))
+    (
+        &s.horizon,
+        &s.extras,
+        distances,
+        frames,
+        picture,
+        window,
+        (
+            s.bedrock_hud_available,
+            s.bedrock_hud_coordinates,
+            s.bedrock_hud_paper_doll,
+            s.bedrock_hud_chat_layout,
+        ),
+    )
 }
 
 /// Horizon's graphics screen on the settings shell (`settings_shell`): its pages and rows from
@@ -2245,6 +2254,31 @@ mod tests {
         assert_eq!(key(&mut ui, &mut s, K::Enter), [CLICK, CHANGED]);
         assert!(!s.horizon.fog);
         assert_eq!(key(&mut ui, &mut s, K::Escape), [Output::Done]);
+    }
+
+    /// On another's server Fullbright's row is gone and the screen draws again; its choice is
+    /// kept for the next world that allows it (#3823).
+    #[test]
+    fn fullbright_row_is_hidden_while_held_and_keeps_its_choice() {
+        let mut s = Settings::default();
+        s.extras.fullbright = true;
+        let screen = GraphicsScreen::default();
+        let listed = |s: &Settings, item| {
+            let sheets = screen.sheets(s);
+            let groups = sheets.into_iter().flat_map(|sheet| sheet.groups);
+            groups.flat_map(|group| group.rows).any(|r| r.id == item)
+        };
+        let fullbright = Item::Extra(crate::extras::Item::Fullbright);
+        let lights = Item::Extra(crate::extras::Item::DynamicLights);
+        assert!(listed(&s, fullbright));
+        let free = screen.stamp(&s);
+        s.fullbright_held = true;
+        assert!(!listed(&s, fullbright));
+        assert!(listed(&s, lights));
+        assert_ne!(screen.stamp(&s), free);
+        assert!(s.extras.fullbright);
+        s.fullbright_held = false;
+        assert!(listed(&s, fullbright));
     }
 
     /// The strip says what a row does, what its chosen value does where that differs, and why a
@@ -3267,7 +3301,11 @@ mod tests {
         let mut ui = ui();
         let coords_rect = row(&mut ui, &s, coords);
         assert_eq!(
-            press(&mut ui, &mut s, (coords_rect[0] + 4.0, coords_rect[1] + 4.0)),
+            press(
+                &mut ui,
+                &mut s,
+                (coords_rect[0] + 4.0, coords_rect[1] + 4.0)
+            ),
             [CLICK, CHANGED]
         );
         assert!(!s.bedrock_hud_coordinates);

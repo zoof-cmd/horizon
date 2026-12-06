@@ -63,7 +63,9 @@ pub fn apply(ram: RamClass, s: &mut Settings) {
     let g = &mut s.horizon;
     g.dynamic_resolution = true;
     g.target_fps = 60;
-    g.resolution_scale = g.resolution_scale.min(if ram == RamClass::High { 75 } else { 50 });
+    g.resolution_scale = g
+        .resolution_scale
+        .min(if ram == RamClass::High { 75 } else { 50 });
 }
 
 /// Applies the defaults for this phone's RAM (Mid when `/proc/meminfo` can't be read) and says
@@ -126,7 +128,9 @@ mod tests {
     use super::*;
 
     fn meminfo(kib: u64) -> String {
-        format!("MemTotal:       {kib} kB\nMemFree:         123456 kB\nMemAvailable:   1234567 kB\n")
+        format!(
+            "MemTotal:       {kib} kB\nMemFree:         123456 kB\nMemAvailable:   1234567 kB\n"
+        )
     }
 
     #[test]
@@ -142,7 +146,13 @@ mod tests {
 
     #[test]
     fn unreadable_meminfo_is_mid() {
-        for text in ["", "garbage", "MemTotal: lots kB", "MemTotal: 12345", "MemFree: 5 kB"] {
+        for text in [
+            "",
+            "garbage",
+            "MemTotal: lots kB",
+            "MemTotal: 12345",
+            "MemFree: 5 kB",
+        ] {
             assert_eq!(ram_class(text), RamClass::Mid, "{text:?}");
         }
     }
@@ -175,7 +185,11 @@ mod tests {
             assert!(s.horizon.dynamic_resolution, "{ram:?}");
             assert_eq!(s.horizon.target_fps, 60);
             assert_eq!(s.horizon.resolution_scale, floor, "{ram:?}");
-            assert_eq!((s.render_distance, s.simulation_distance), (render, sim), "{ram:?}");
+            assert_eq!(
+                (s.render_distance, s.simulation_distance),
+                (render, sim),
+                "{ram:?}"
+            );
             assert_eq!(s.max_fps, 60);
             assert!(s.auto_jump);
             assert!(s.extras.sort);

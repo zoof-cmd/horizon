@@ -1438,7 +1438,10 @@ impl MobileLauncher {
             } else if open.detail.is_empty() {
                 trf("Import '{name}' into profile '{profile}'?", &args)
             } else {
-                trf("Import '{name}' ({detail}) into profile '{profile}'?", &args)
+                trf(
+                    "Import '{name}' ({detail}) into profile '{profile}'?",
+                    &args,
+                )
             };
             let lines = ((btn_y - 8.0 - cy) / 20.0).floor().max(0.0) as usize;
             for (i, line) in wrap_lines(p, Face::Regular, ui_theme::sizes().ui, &body, inner_w)
@@ -1659,7 +1662,9 @@ impl MobileLauncher {
             row_w,
             rows_h,
         );
-        if max_scroll > 0 && let Some(p) = ui.paint() {
+        if max_scroll > 0
+            && let Some(p) = ui.paint()
+        {
             // Include fractional row progress so the scrollbar follows a short drag.
             draw_scrollbar(
                 p,

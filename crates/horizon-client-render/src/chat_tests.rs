@@ -1771,7 +1771,16 @@ fn panel_left_and_max_width_shift_layout_hits_and_wrap() {
     );
     let baseline_lines = chat.lines.len();
     chat.queue = 1;
-    chat.set_panel_layout(Some(&font), Some(20), Some(14), Some(140), Some(26), 240, 0.0, true);
+    chat.set_panel_layout(
+        Some(&font),
+        Some(20),
+        Some(14),
+        Some(140),
+        Some(26),
+        240,
+        0.0,
+        true,
+    );
     assert!(chat.lines.len() > baseline_lines);
 
     let draws = chat.layout(240, 0.0, true);
@@ -1796,13 +1805,19 @@ fn panel_left_and_max_width_shift_layout_hits_and_wrap() {
             _ => None,
         })
         .unwrap();
-    assert!(chat.click_at(&font, 240, 2.0, f64::from(ty) + 3.0).is_none());
+    assert!(
+        chat.click_at(&font, 240, 2.0, f64::from(ty) + 3.0)
+            .is_none()
+    );
     assert_eq!(
         chat.click_at(&font, 240, 14.0 + f64::from(tx) + 4.5, f64::from(ty) + 3.0),
         Some(click)
     );
     let queue_y = f64::from(chat.chat_bottom(240, true)) + 2.0;
-    assert!(chat.queue_style_at(&font, 240, 14.0 + 4.5, queue_y).is_some());
+    assert!(
+        chat.queue_style_at(&font, 240, 14.0 + 4.5, queue_y)
+            .is_some()
+    );
 
     chat.set_panel_layout(Some(&font), None, None, None, None, 240, 0.0, true);
     assert_eq!(chat.lines.len(), baseline_lines);
@@ -1867,7 +1882,12 @@ fn custom_input_rect_positions_field_suppresses_bottom_strip_and_restores() {
     let mut screen = ChatScreen::new(&m, &c, "hello", false, 0, 602, 270, full());
     screen.set_input_rect(Some([8, 254, 540, 12]));
     assert_eq!(
-        [screen.input.x, screen.input.y, screen.input.width, screen.input.height],
+        [
+            screen.input.x,
+            screen.input.y,
+            screen.input.width,
+            screen.input.height
+        ],
         [8, 254, 540, 12]
     );
     let draws = screen.draw(&m, (0, 0), 0, -805306368);
@@ -1887,7 +1907,12 @@ fn custom_input_rect_positions_field_suppresses_bottom_strip_and_restores() {
     assert!(screen.click(&m, &c, 12.0, 258.0));
     screen.set_input_rect(None);
     assert_eq!(
-        [screen.input.x, screen.input.y, screen.input.width, screen.input.height],
+        [
+            screen.input.x,
+            screen.input.y,
+            screen.input.width,
+            screen.input.height
+        ],
         [4, 258, 598, 12]
     );
     let restored = screen.draw(&m, (0, 0), 0, -805306368);

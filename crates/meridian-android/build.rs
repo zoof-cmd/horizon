@@ -6,7 +6,10 @@ use std::{env, fs, path::PathBuf};
 fn main() {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     write_env_file("ARMORIZON_WASM_STD", &out_dir.join("horizon-wasm-std.wasm"));
-    write_env_file("ARMORIZON_BUILTIN_LOGICAL_ZOOM", &out_dir.join("logical_zoom.hmod"));
+    write_env_file(
+        "ARMORIZON_BUILTIN_LOGICAL_ZOOM",
+        &out_dir.join("logical_zoom.hmod"),
+    );
     write_env_file("ARMORIZON_EXPORTERS_ZIP", &out_dir.join("exporters.zip"));
     write_env_file(
         "ARMORIZON_BUILTIN_BEDROCK_HUD",

@@ -53,7 +53,15 @@ impl TouchControls {
                     .any(|(r, _)| matches!(r, Role::Key(k) if *k == key.key))
                     || self.latched_keys.contains(&key.key.as_str());
                 let color = rgba(255, 255, 255, alpha(p.opacity));
-                key_button(b, a, square(b, p.center, p.size), &key.key, true, pressed, color);
+                key_button(
+                    b,
+                    a,
+                    square(b, p.center, p.size),
+                    &key.key,
+                    true,
+                    pressed,
+                    color,
+                );
             }
         }
         if let Some(point) = self.pointer() {
@@ -230,7 +238,10 @@ pub(super) fn draw_movement(
             "gui/bedrock/controls/down",
         ]
     } else {
-        &["gui/bedrock/ui/joystick_frame", "gui/bedrock/ui/joystick_knob"]
+        &[
+            "gui/bedrock/ui/joystick_frame",
+            "gui/bedrock/ui/joystick_knob",
+        ]
     };
     if mcpe(a)
         && movement_sprites
@@ -278,10 +289,21 @@ fn mcpe_movement(
                 ">" => "controls/right",
                 _ => "controls/down",
             };
-            mcpe_sprite(b, a, name, pressed, [x + cell * dx, y + cell * dy, cell, cell], color);
+            mcpe_sprite(
+                b,
+                a,
+                name,
+                pressed,
+                [x + cell * dx, y + cell * dy, cell, cell],
+                color,
+            );
         }
         if axis[1].abs() > 0.2 {
-            let (row, prefix) = if axis[1] > 0.0 { (0.0, "up") } else { (2.0, "down") };
+            let (row, prefix) = if axis[1] > 0.0 {
+                (0.0, "up")
+            } else {
+                (2.0, "down")
+            };
             for (column, side, pressed) in
                 [(0.0, "left", axis[0] < -0.2), (2.0, "right", axis[0] > 0.2)]
             {
@@ -291,7 +313,11 @@ fn mcpe_movement(
             }
         } else if axis[0].abs() > 0.2 {
             // Armorizon: left or right held shows that column's diagonals, as Bedrock does.
-            let (column, side) = if axis[0] < 0.0 { (0.0, "left") } else { (2.0, "right") };
+            let (column, side) = if axis[0] < 0.0 {
+                (0.0, "left")
+            } else {
+                (2.0, "right")
+            };
             for (row, prefix) in [(0.0, "up"), (2.0, "down")] {
                 let name = format!("controls/{prefix}_{side}");
                 let cell_at = [x + cell * column, y + cell * row, cell, cell];
@@ -303,7 +329,14 @@ fn mcpe_movement(
     mcpe_sprite(b, a, "ui/joystick_frame", false, [x, y, size, size], color);
     let k = size * 0.34;
     let [kx, ky] = knob([x + size / 2.0, y + size / 2.0], axis, size);
-    mcpe_sprite(b, a, "ui/joystick_knob", false, [kx - k / 2.0, ky - k / 2.0, k, k], color);
+    mcpe_sprite(
+        b,
+        a,
+        "ui/joystick_knob",
+        false,
+        [kx - k / 2.0, ky - k / 2.0, k, k],
+        color,
+    );
 }
 
 /// Draws one of the top-bar custom icons (`"settings"` or `"offhand"`): uses the composited
@@ -486,7 +519,12 @@ pub(super) fn key_button(
     part(b, [0.0, top + 14.0, 22.0, 8.0 - top]);
     part(b, [0.0, top, 3.0, 14.0]);
     part(b, [19.0, top, 3.0, 14.0]);
-    for [cx, cy] in [[3.0, top], [18.0, top], [3.0, top + 13.0], [18.0, top + 13.0]] {
+    for [cx, cy] in [
+        [3.0, top],
+        [18.0, top],
+        [3.0, top + 13.0],
+        [18.0, top + 13.0],
+    ] {
         part(b, [cx, cy, 1.0, 1.0]);
     }
     // The face, from one of its plain texels, where the icon was.
@@ -553,7 +591,15 @@ fn mcpe_sprite(
     };
     let scale = (w / r.w as f32).min(h / r.h as f32);
     let (sw, sh) = (r.w as f32 * scale, r.h as f32 * scale);
-    b.sprite_scaled(a, &sprite, x + (w - sw) / 2.0, y + (h - sh) / 2.0, sw, sh, color);
+    b.sprite_scaled(
+        a,
+        &sprite,
+        x + (w - sw) / 2.0,
+        y + (h - sh) / 2.0,
+        sw,
+        sh,
+        color,
+    );
     true
 }
 

@@ -16,7 +16,9 @@ fn factory_swap_stays_in_top_row_and_moved_swap_stays_put() {
                 t.viewport(w, h);
                 t.settings.left_handed = left_handed;
                 t.settings.mode = mode;
-                assert!((t.placement(Control::Offhand).center[1] - layout::TOP_ROW_Y).abs() < 0.0001);
+                assert!(
+                    (t.placement(Control::Offhand).center[1] - layout::TOP_ROW_Y).abs() < 0.0001
+                );
                 let swap = t.placement(Control::Offhand).rect(t.aspect());
                 for control in [
                     Control::Debug,
@@ -441,9 +443,17 @@ fn swimming_or_flying_on_the_dpad_stacks_up_over_down_where_jump_was() {
         // A finger there holds sneak, not the D-pad's crouch toggle.
         t.update(1, down.center, true, false);
         assert!(!t.state().held(Button::RightStick), "flying {flying}");
-        assert_eq!(t.key_events(), [(HOLD_SNEAK.into(), true)], "flying {flying}");
+        assert_eq!(
+            t.key_events(),
+            [(HOLD_SNEAK.into(), true)],
+            "flying {flying}"
+        );
         t.update(1, down.center, false, true);
-        assert_eq!(t.key_events(), [(HOLD_SNEAK.into(), false)], "flying {flying}");
+        assert_eq!(
+            t.key_events(),
+            [(HOLD_SNEAK.into(), false)],
+            "flying {flying}"
+        );
     }
     t.vertical_movement = false;
     assert_eq!(t.placement(Control::Jump), jump, "back on land");
@@ -614,7 +624,10 @@ fn a_forgotten_inventory_finger_lets_north_go_so_the_next_press_is_new() {
     // The press opens the inventory; the lift goes to the inventory, not to the controls.
     t.update(1, at, true, false);
     assert!(t.poll_state().held(Button::North));
-    assert!(t.poll_state().held(Button::North), "still held: the lift never came");
+    assert!(
+        t.poll_state().held(Button::North),
+        "still held: the lift never came"
+    );
     t.forget(1);
     assert!(!t.owns_pointer(1));
     assert!(!t.poll_state().held(Button::North));
@@ -674,8 +687,14 @@ fn the_down_button_holds_sneak_while_flying_or_swimming_and_toggles_on_the_groun
             let at = t.placement(Control::Sneak).center;
             t.update(1, at, true, false);
             assert_eq!(t.key_events(), [down.clone()], "{mode:?}");
-            assert!(!t.poll_state().held(Button::RightStick), "{mode:?}: no toggle");
-            assert!(t.sneak_held(), "{mode:?}: the game keeps the hold alive by this");
+            assert!(
+                !t.poll_state().held(Button::RightStick),
+                "{mode:?}: no toggle"
+            );
+            assert!(
+                t.sneak_held(),
+                "{mode:?}: the game keeps the hold alive by this"
+            );
             t.update(1, at, false, true);
             assert!(!t.sneak_held(), "{mode:?}");
             assert_eq!(t.key_events(), [up.clone()], "{mode:?}");
@@ -891,14 +910,20 @@ fn holding_buttons_and_zoom_key_can_pan_the_camera_while_held() {
         (4, layout::NEW_KEY.center),
     ] {
         t.update(id, point, true, false);
-        assert_eq!(t.update(id, [point[0] + 0.002, point[1]], false, false), [0.0; 2]);
+        assert_eq!(
+            t.update(id, [point[0] + 0.002, point[1]], false, false),
+            [0.0; 2]
+        );
         let panned = t.update(id, [point[0] - 0.12, point[1] + 0.04], false, false);
         assert_ne!(panned, [0.0; 2], "id {id} should pan while held");
         t.update(id, [point[0] - 0.12, point[1] + 0.04], false, true);
     }
     assert_eq!(
         t.key_events(),
-        [(format!("{KEYBOARD}C"), true), (format!("{KEYBOARD}C"), false)]
+        [
+            (format!("{KEYBOARD}C"), true),
+            (format!("{KEYBOARD}C"), false)
+        ]
     );
 
     // Shield in Tap mode also pans while held when enabled, and stops panning when disabled.
@@ -966,7 +991,10 @@ fn hiding_top_row_button_keeps_remaining_buttons_centered_and_snug() {
         Control::Pause,
         Control::Settings,
     ];
-    let rects: Vec<_> = active.iter().map(|c| t.placement(*c).rect(aspect)).collect();
+    let rects: Vec<_> = active
+        .iter()
+        .map(|c| t.placement(*c).rect(aspect))
+        .collect();
     let mid_left = rects[0][0] + rects[0][2] / 2.0;
     let mid_right = rects[4][0] + rects[4][2] / 2.0;
     assert!(

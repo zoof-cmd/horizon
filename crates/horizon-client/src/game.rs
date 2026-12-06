@@ -5200,11 +5200,7 @@ impl Game<'_> {
                         self.native_heart_blink(&mut blink);
                         draws.clear();
                         self.health_hud.layout_into_with_heart_blink(
-                            &inputs,
-                            wi,
-                            bottom_hi,
-                            blink,
-                            &mut draws,
+                            &inputs, wi, bottom_hi, blink, &mut draws,
                         );
                         draws.as_slice()
                     }
@@ -5345,7 +5341,7 @@ impl Game<'_> {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         if show_hud && self.screen == Screen::Playing && self.touch_shown() {
             self.pad.touch.hud_size(batch.width, batch.height);
-            self.pad.touch.draw(&mut batch, &self.gui.atlas);
+            self.pad.touch.draw(batch, &self.gui.atlas);
         }
         // The mod layers above the last vanilla layer drawn.
         self.draw_mod_gui_layers(None, batch);
@@ -5365,7 +5361,7 @@ impl Game<'_> {
             #[cfg(any(target_os = "android", target_os = "ios"))]
             Screen::Paused if self.pad.touch.editing() => {
                 self.pad.touch.hud_size(batch.width, batch.height);
-                self.pad.touch.draw_editor(&mut batch, &self.gui.atlas);
+                self.pad.touch.draw_editor(batch, &self.gui.atlas);
             }
             _ if !drawn => {}
             Screen::Paused if self.pause_menu => self.draw_pause_menu(batch),
@@ -10933,9 +10929,7 @@ impl Game<'_> {
                             if !exporting {
                                 let shader_scale_cap = (r.shader_pack_kind() == Some("iris"))
                                     .then(|| {
-                                        self.pack_ids
-                                            .as_ref()
-                                            .and_then(|ids| ids.auto_scale_cap)
+                                        self.pack_ids.as_ref().and_then(|ids| ids.auto_scale_cap)
                                     })
                                     .flatten();
                                 frame_autotune::observe(

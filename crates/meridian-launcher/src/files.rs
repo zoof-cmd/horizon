@@ -511,8 +511,7 @@ pub fn export_world(
 const ERR_HNMOD: &str = "Native mods (.hnmod) aren't supported on Android — they require desktop Rust compilation. Use a WebAssembly or content .hmod instead.";
 const ERR_NATIVE_HMOD: &str = "Native-code mods aren't supported on Android — they require desktop Rust compilation. Only WebAssembly and content .hmod mods run on phones.";
 const ERR_SMOD: &str = "Sunrise mods (.smod) aren't compatible with Armorizon. Only Horizon WebAssembly and content .hmod mods work.";
-const ERR_JAR: &str =
-    "Java mods (.jar) aren't supported — Armorizon runs Horizon WebAssembly and content .hmod mods.";
+const ERR_JAR: &str = "Java mods (.jar) aren't supported — Armorizon runs Horizon WebAssembly and content .hmod mods.";
 const ERR_NESTED_MANIFEST: &str = "Invalid .hmod layout: horizon-mod.toml must be at the root of the archive, not inside a subfolder.";
 
 /// Identity of a locally imported `.hmod` (for syncing launcher profile state and UI).

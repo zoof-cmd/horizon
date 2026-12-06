@@ -180,11 +180,13 @@ impl Pack {
         let text = String::from_utf8_lossy(&bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let source = !path.ends_with(".properties") && !path.ends_with(".lang");
-        Some(if source && (!self.chosen.is_empty() || !self.caps.is_empty()) {
-            crate::options::apply_with_caps(text, &self.chosen, &self.caps)
-        } else {
-            text.to_owned()
-        })
+        Some(
+            if source && (!self.chosen.is_empty() || !self.caps.is_empty()) {
+                crate::options::apply_with_caps(text, &self.chosen, &self.caps)
+            } else {
+                text.to_owned()
+            },
+        )
     }
 
     pub fn exists(&self, path: &str) -> bool {

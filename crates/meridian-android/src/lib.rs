@@ -82,7 +82,9 @@ fn carry_wasm_std(home: &Path) -> Option<std::path::PathBuf> {
 /// Writes built-in mod packages into `<home>/builtin-mods` when missing or updated.
 fn carry_builtin_mods(home: &Path) {
     carry_file(
-        &home.join(launch::BUILTIN_MODS_DIR).join("logical_zoom.hmod"),
+        &home
+            .join(launch::BUILTIN_MODS_DIR)
+            .join("logical_zoom.hmod"),
         BUILTIN_LOGICAL_ZOOM,
     );
     carry_file(
@@ -230,7 +232,9 @@ fn android_main(app: AndroidApp) {
         return;
     };
     let tmp = home.join("tmp");
-    if let Err(error) = std::fs::create_dir_all(&tmp).and_then(|()| std::env::set_current_dir(&home)) {
+    if let Err(error) =
+        std::fs::create_dir_all(&tmp).and_then(|()| std::env::set_current_dir(&home))
+    {
         eprintln!("Armorizon: cannot use {}: {error}", home.display());
         return;
     }
@@ -241,14 +245,19 @@ fn android_main(app: AndroidApp) {
         std::env::set_var("TMPDIR", &tmp);
         // The driver's compiled pipelines, kept for the next process (the vendored wgpu-hal's
         // disk cache): each switch between launcher and game skips compiling them again.
-        std::env::set_var("HORIZON_VK_PIPELINE_CACHE", home.join("vk-pipeline-cache.bin"));
+        std::env::set_var(
+            "HORIZON_VK_PIPELINE_CACHE",
+            home.join("vk-pipeline-cache.bin"),
+        );
         if let Some(member) = carry_wasm_std(&home) {
             std::env::set_var("HORIZON_WASM_STD", member);
         }
     }
     if horizon_client::ANDROID_APP.set(app).is_err() {
         // winit makes one event loop per process; a fresh process gets a fresh one.
-        eprintln!("Armorizon: activity started again in a running process; exiting for a fresh one");
+        eprintln!(
+            "Armorizon: activity started again in a running process; exiting for a fresh one"
+        );
         exit_process_now();
     }
     // Controllers and mice reach the game through this hook, not as winit's fake touches.
@@ -285,6 +294,9 @@ fn android_main(app: AndroidApp) {
     // The launcher and the game each run in a process of their own (winit makes one event loop
     // per process); `launch.json` says which this one is (docs/launcher-spec.md, "Hand-off").
     let launch = launch::take(&home);
+    if launch.is_none() {
+        horizon_game::give_menu_look();
+    }
     trace_startup(&home, if launch.is_some() { "game" } else { "launcher" });
     match launch {
         None => match horizon_client::game::mobile_launcher_host::run(&home) {
@@ -335,7 +347,10 @@ fn enter(home: &Path, launch: &Launch) -> bool {
     }
     // A new profile plays the way Vanilla does (options, graphics, touch layout).
     if let Err(error) = launch::inherit_settings(home, &dir) {
-        eprintln!("Armorizon: profile {} keeps the default settings: {error}", launch.profile);
+        eprintln!(
+            "Armorizon: profile {} keeps the default settings: {error}",
+            launch.profile
+        );
     }
     launch::seed_builtin_mods(home, &dir);
     // SAFETY: no thread of ours reads the environment yet: the game has not started.

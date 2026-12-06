@@ -35,7 +35,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 use widgets::{
     Canvas, HitRect, RailIcon, Tone, account_provider_tag, account_short, draw_backdrop,
-    draw_button, draw_icon_chevron, draw_nav_item, draw_brand_badge, draw_play_button,
+    draw_brand_badge, draw_button, draw_icon_chevron, draw_nav_item, draw_play_button,
     draw_player_head, effective_profile_state, palette, profile_stats_line, stage_fraction,
     stage_name, truncate_to_fit,
 };

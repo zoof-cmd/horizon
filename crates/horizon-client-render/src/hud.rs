@@ -6746,12 +6746,29 @@ texture=wide",
     #[test]
     fn atlas_shrinks_non_ui_textures_to_a_4096_limit() {
         let mut images: Vec<PackedImage> = (0..60)
-            .map(|i| (format!("entity/e{i}"), 512, 512, [7, 8, 9, 255].repeat(512 * 512)))
+            .map(|i| {
+                (
+                    format!("entity/e{i}"),
+                    512,
+                    512,
+                    [7, 8, 9, 255].repeat(512 * 512),
+                )
+            })
             .collect();
         images.extend((0..8).map(|i| {
-            (format!("gui/g{i}"), 256, 256, [1, 2, 3, 255].repeat(256 * 256))
+            (
+                format!("gui/g{i}"),
+                256,
+                256,
+                [1, 2, 3, 255].repeat(256 * 256),
+            )
         }));
-        images.push(("font/sheet".into(), 256, 256, [4, 5, 6, 255].repeat(256 * 256)));
+        images.push((
+            "font/sheet".into(),
+            256,
+            256,
+            [4, 5, 6, 255].repeat(256 * 256),
+        ));
         images.push(("horizon/map0".into(), 128, 128, Vec::new()));
         images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
         let keep = HashSet::from(["font/sheet".to_owned()]);
@@ -6775,9 +6792,7 @@ texture=wide",
         assert_eq!(gui.3, [1, 2, 3, 255].repeat(256 * 256));
         // Only the interface left over the limit: the error stays.
         let mut only_ui = vec![("gui/big".to_owned(), 4000, 4000, vec![0; 4000 * 4000 * 4])];
-        assert!(
-            HudAtlas::layout_shrinking_non_ui(&mut only_ui, &mut sizes, &keep, 4096).is_err()
-        );
+        assert!(HudAtlas::layout_shrinking_non_ui(&mut only_ui, &mut sizes, &keep, 4096).is_err());
         assert_eq!((only_ui[0].1, only_ui[0].2), (4000, 4000));
     }
     /// A GPU that takes 16383 (Mali-G52): the layout stays inside it, and the height, rounded

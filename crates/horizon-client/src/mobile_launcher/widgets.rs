@@ -203,7 +203,6 @@ pub(super) fn draw_plate(ui: &mut Canvas<'_, '_>, x: f32, y: f32, w: f32, h: f32
     }
 }
 
-
 /// Armorizon's mark: an "A" whose crossbar runs past its legs as a horizon line.
 /// Drawn with GPU quads in the same square the old North Star badge used; the shape, not the
 /// colour, carries the meaning.
@@ -226,7 +225,12 @@ pub(super) fn draw_armorizon_mark(p: &mut Ui, x: f32, y: f32, size: f32) {
     }
     p.batch.fill_quad(
         p.atlas,
-        [at(0.12, 0.56), at(0.88, 0.56), at(0.88, 0.66), at(0.12, 0.66)],
+        [
+            at(0.12, 0.56),
+            at(0.88, 0.56),
+            at(0.88, 0.66),
+            at(0.12, 0.66),
+        ],
         palette::text(),
     );
 }

@@ -194,7 +194,11 @@ mod tests {
     #[test]
     fn saves_and_loads_game_options_preserving_unknown_lines() {
         let dir = scratch();
-        fs::write(dir.join(EXTRAS_FILE), "customExtra:42\ndynamicLights:false\n").unwrap();
+        fs::write(
+            dir.join(EXTRAS_FILE),
+            "customExtra:42\ndynamicLights:false\n",
+        )
+        .unwrap();
         fs::write(dir.join(GRAPHICS_FILE), "vsync:true\nlodDistance:128\n").unwrap();
         fs::write(dir.join(OPTIONS_FILE), "fov:90.0\nautoJump:false\n").unwrap();
 
@@ -250,9 +254,14 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_players_frame_caps_unless_the_preset_changes_and_wont_rebuild_an_unreadable_file() {
+    fn keeps_the_players_frame_caps_unless_the_preset_changes_and_wont_rebuild_an_unreadable_file()
+    {
         let dir = scratch();
-        fs::write(dir.join(OPTIONS_FILE), "maxFps:144\nmaxFps:120\nautoJump:false\n").unwrap();
+        fs::write(
+            dir.join(OPTIONS_FILE),
+            "maxFps:144\nmaxFps:120\nautoJump:false\n",
+        )
+        .unwrap();
         fs::write(dir.join(GRAPHICS_FILE), "targetFps:75\n").unwrap();
         let mut opts = load(&dir);
         opts.auto_jump = true;
@@ -260,7 +269,11 @@ mod tests {
         let options_text = fs::read_to_string(dir.join(OPTIONS_FILE)).unwrap();
         assert!(options_text.contains("maxFps:144\nmaxFps:120\n"));
         assert!(options_text.contains("autoJump:true"));
-        assert!(fs::read_to_string(dir.join(GRAPHICS_FILE)).unwrap().contains("targetFps:75"));
+        assert!(
+            fs::read_to_string(dir.join(GRAPHICS_FILE))
+                .unwrap()
+                .contains("targetFps:75")
+        );
 
         // A preset change writes its caps over the last copy, the one that is read.
         opts.perf_mode = PerfMode::MaxFps;

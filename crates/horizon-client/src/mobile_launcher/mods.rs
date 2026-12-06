@@ -22,7 +22,6 @@ impl MobileLauncher {
         }
     }
 
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_mod_details(
         &self,

@@ -462,8 +462,8 @@ impl TouchControls {
             let mid = (count as f32 - 1.0) * 0.5;
             p.center[0] = 0.5 + sign * (slot as f32 - mid) * btn_w * TOP_ROW_STEP;
             if hud_h > 0.0 {
-                p.center[1] =
-                    (2.0 / hud_h + scaled_size * 0.5).clamp(scaled_size * 0.5, 1.0 - scaled_size * 0.5);
+                p.center[1] = (2.0 / hud_h + scaled_size * 0.5)
+                    .clamp(scaled_size * 0.5, 1.0 - scaled_size * 0.5);
             }
         }
         self.fit(p)

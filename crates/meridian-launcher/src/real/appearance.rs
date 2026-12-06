@@ -363,7 +363,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, account::capes::NOT_OWNED);
         assert!(!store.pending(&root, KEY).unwrap());
-        store.apply(&root, KEY, |_| Ok(()), |_| panic!("retried")).unwrap();
+        store
+            .apply(&root, KEY, |_| Ok(()), |_| panic!("retried"))
+            .unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -451,7 +451,12 @@ mod tests {
             name: None,
             session: true,
         };
-        write(&root, &online, Some(&GameSession(r#"{"name":"Alex"}"#.into()))).unwrap();
+        write(
+            &root,
+            &online,
+            Some(&GameSession(r#"{"name":"Alex"}"#.into())),
+        )
+        .unwrap();
         assert_eq!(take(&root), Some(online));
         // The game reads (and deletes) the session; it's still there for it.
         assert!(session_file(&root).is_file());
@@ -496,7 +501,13 @@ mod tests {
         assert_eq!(
             split_args(r#"  --render-distance 8 --quickPlaySingleplayer "New World" 'a b'"#)
                 .unwrap(),
-            ["--render-distance", "8", "--quickPlaySingleplayer", "New World", "a b"]
+            [
+                "--render-distance",
+                "8",
+                "--quickPlaySingleplayer",
+                "New World",
+                "a b"
+            ]
         );
         assert_eq!(split_args(r#""" x"#).unwrap(), ["", "x"]);
         assert!(split_args("").unwrap().is_empty());
@@ -506,7 +517,11 @@ mod tests {
         save_game_args(&root, " --render-distance 8 ").unwrap();
         assert_eq!(game_args(&root), ["--render-distance", "8"]);
         assert!(save_game_args(&root, r#"--world "x"#).is_err());
-        assert_eq!(game_args_text(&root), "--render-distance 8", "a refused one keeps the old");
+        assert_eq!(
+            game_args_text(&root),
+            "--render-distance 8",
+            "a refused one keeps the old"
+        );
         save_game_args(&root, "").unwrap();
         assert!(game_args(&root).is_empty());
         assert!(!root.join(GAME_ARGS).exists());
@@ -616,8 +631,14 @@ mod tests {
         fs::write(root.join("touch-layout.json"), "vanilla").unwrap();
         fs::write(profile.join("touch-layout.json"), "own").unwrap();
         inherit_settings(&root, &profile).unwrap();
-        assert_eq!(fs::read_to_string(profile.join("options.txt")).unwrap(), "guiScale:3");
-        assert_eq!(fs::read_to_string(profile.join("touch-layout.json")).unwrap(), "own");
+        assert_eq!(
+            fs::read_to_string(profile.join("options.txt")).unwrap(),
+            "guiScale:3"
+        );
+        assert_eq!(
+            fs::read_to_string(profile.join("touch-layout.json")).unwrap(),
+            "own"
+        );
         assert!(!profile.join("horizon-graphics.txt").exists());
 
         assert!(!closed_unexpectedly(&root));
@@ -628,7 +649,11 @@ mod tests {
         assert!(closed_unexpectedly(&root));
         assert!(!closed_unexpectedly(&root));
         // Ended by another install (an update): forgotten, not a crash.
-        fs::write(root.join(RUNNING), "/data/app/~~old==/lib/arm64/libarmorizon.so").unwrap();
+        fs::write(
+            root.join(RUNNING),
+            "/data/app/~~old==/lib/arm64/libarmorizon.so",
+        )
+        .unwrap();
         assert!(!closed_unexpectedly(&root));
         assert!(!root.join(RUNNING).exists());
         fs::remove_dir_all(root).unwrap();
@@ -645,7 +670,9 @@ mod tests {
             );
             horizon_mod_package::Package::write_files(&manifest, &[]).unwrap()
         };
-        let builtin = root.join(BUILTIN_MODS_DIR).join("meridian_bedrock_hud.hmod");
+        let builtin = root
+            .join(BUILTIN_MODS_DIR)
+            .join("meridian_bedrock_hud.hmod");
         crate::sources::write_file(&builtin, &make_hmod("0.1.0")).unwrap();
         // Even if explicitly marked disabled in horizon-mods.txt, seeding forces it back on.
         fs::write(

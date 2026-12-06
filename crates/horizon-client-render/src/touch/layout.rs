@@ -308,10 +308,10 @@ impl Default for Settings {
         // jump over sneak over use beside sprint over attack; the top row is F3, perspective,
         // chat, pause, touch settings and swap hands, as Bedrock's top-bar icons.
         let row = [
-            Placement::new(0.15, 0.58, 0.33),    // Move
-            Placement::new(0.81, 0.52, 0.14),    // Sprint
-            Placement::new(0.925, 0.42, 0.14),   // Jump
-            Placement::new(0.925, 0.62, 0.14),   // Sneak
+            Placement::new(0.15, 0.58, 0.33),  // Move
+            Placement::new(0.81, 0.52, 0.14),  // Sprint
+            Placement::new(0.925, 0.42, 0.14), // Jump
+            Placement::new(0.925, 0.62, 0.14), // Sneak
             Placement::new(0.81, 0.72, 0.14),  // Attack
             Placement::new(0.925, 0.82, 0.14), // Use
             new_top(0.475),                    // Chat
@@ -739,9 +739,10 @@ mod tests {
             opacity: f32::INFINITY,
         };
         // A layout saved before toggle buttons: the key holds.
-        let old: KeyButton =
-            serde_json::from_str(r#"{"key":"G","place":{"center":[0.5,0.5],"size":0.12,"opacity":1.0}}"#)
-                .unwrap();
+        let old: KeyButton = serde_json::from_str(
+            r#"{"key":"G","place":{"center":[0.5,0.5],"size":0.12,"opacity":1.0}}"#,
+        )
+        .unwrap();
         assert!(!old.toggle);
         let key = |key: &str| KeyButton {
             key: key.into(),

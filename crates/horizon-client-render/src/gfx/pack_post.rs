@@ -5830,7 +5830,10 @@ mod depth_test;
 /// does not claim more bind groups than its passes use (4-set mobile GPUs).
 /// Adapted from Starling v0.9.0 (`5432370d5736`), Copyright (c) 2026 Ludovic Marie and the Horizon contributors, MIT.
 fn used_groups<T>(groups: &[Option<T>]) -> &[Option<T>] {
-    let len = groups.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+    let len = groups
+        .iter()
+        .rposition(Option::is_some)
+        .map_or(0, |i| i + 1);
     &groups[..len]
 }
 
