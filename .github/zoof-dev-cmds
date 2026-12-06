@@ -1,0 +1,4 @@
+cargo fmt --all -- --check
+cargo clippy -p horizon-client -p horizon-client-render -p horizon-client-input --all-targets -- -D warnings
+cargo test -p horizon-client-render --lib -- controller_ui options_ui lang touch
+cargo test -p horizon-client --lib -- pad

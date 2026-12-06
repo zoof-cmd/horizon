@@ -208,6 +208,10 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Opt::PadPlayInBackground,
                             "The controller keeps playing while this window isn't focused, and losing focus won't pause.",
                         ),
+                        option(
+                            Opt::PadTouch,
+                            "On-screen buttons and a joystick for a touch screen; a tap on a menu clicks it.",
+                        ),
                     ],
                 ),
                 (
@@ -423,6 +427,7 @@ impl Item {
             Item::Switch(Switch::BlockVibration) => Some(c.block_vibration),
             Item::Switch(Switch::ImpulseTriggers) => Some(c.impulse_triggers),
             Item::Option(Opt::PadPlayInBackground) => Some(c.play_in_background),
+            Item::Option(Opt::PadTouch) => Some(c.touch),
             Item::Option(Opt::PadAdaptiveTriggers) => Some(c.adaptive_triggers),
             Item::Option(Opt::PadInvertX) => Some(c.invert_x),
             Item::Option(Opt::PadInvertY) => Some(c.invert_y),
@@ -768,6 +773,7 @@ mod tests {
             Opt::PadVibrationStrength,
             Opt::PadImpulseStrength,
             Opt::PadPlayInBackground,
+            Opt::PadTouch,
             Opt::PadAdaptiveTriggers,
             Opt::PadLightbar,
             Opt::PadLookSensitivity,
