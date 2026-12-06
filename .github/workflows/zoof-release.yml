@@ -480,7 +480,9 @@ jobs:
       - name: Generate SHA256SUMS
         run: |
           cd dist
-          sha256sum armorizon-release-arm64-v8a.apk horizon-linux-x86_64.tar.gz horizon-windows-x64.zip horizon-source.tar.gz > SHA256SUMS
+          unzip -p armorizon-release-arm64-v8a.apk lib/arm64-v8a/libarmorizon.so > libarmorizon.so
+          test -s libarmorizon.so
+          sha256sum armorizon-release-arm64-v8a.apk libarmorizon.so horizon-linux-x86_64.tar.gz horizon-windows-x64.zip horizon-source.tar.gz > SHA256SUMS
           for f in horizon-sdk-*.tar.gz; do if [ -f "$f" ]; then sha256sum "$f" >> SHA256SUMS; fi; done
           # Add SDK assets if present
           if [ -f sdk.json ]; then
@@ -523,6 +525,7 @@ jobs:
             horizon-linux-x86_64.tar.gz \
             horizon-windows-x64.zip \
             armorizon-release-arm64-v8a.apk \
+            libarmorizon.so \
             horizon-source.tar.gz \
             SHA256SUMS \
             $SDK_ASSETS
