@@ -1,0 +1,41 @@
+name: Publish verified offline-signed Nightly
+on:
+  push:
+    branches: [publish/nightly-b717132]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: zoof-cmd/horizon
+      TAG: nightly-2026-12-06-b717132
+    steps:
+      - name: Assemble and verify release
+        run: |
+          set -euo pipefail
+          release="repos/$GH_REPO/releases/471161835"
+          gh api "$release" | jq -e --arg tag "$TAG" '.draft and (.tag_name == $tag)'
+          gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/840823443" > signed-payload.zip
+          unzip -p signed-payload.zip armorizon-release-arm64-v8a.apk > armorizon-release-arm64-v8a.apk
+          unzip -p armorizon-release-arm64-v8a.apk lib/arm64-v8a/libarmorizon.so > libarmorizon.so
+          printf '%s\n' \
+            '6aef91fdb2e93a108bd8e1ff9807f86faf3b8ec024b02cbd277a52bb7594eb8c  armorizon-release-arm64-v8a.apk' \
+            'a291e488f61fda0aa4ae316d9f79bd84f4a0b87958e893e3eaa9871a30979609  libarmorizon.so' > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          while :; do
+            state=$(gh api "repos/$GH_REPO/actions/jobs/146065965268" --jq '.conclusion // .status')
+            case "$state" in success) break;; queued|in_progress|waiting|pending) sleep 30;; *) echo "Windows: $state"; exit 1;; esac
+          done
+          gh run download 47644017588 -R "$GH_REPO" -n horizon-windows-x64.zip -D windows
+          mv windows/horizon-windows-x64.zip .
+          unzip -tq horizon-windows-x64.zip
+          sha256sum horizon-windows-x64.zip >> SHA256SUMS
+          gh api "$release/assets" | jq -er '.[] | select(.name=="horizon-source.tar.gz" or .name=="horizon-linux-x86_64.tar.gz") | (.digest | sub("^sha256:";""))+"  "+.name' >> SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 5
+          gh release upload "$TAG" -R "$GH_REPO" armorizon-release-arm64-v8a.apk libarmorizon.so horizon-windows-x64.zip SHA256SUMS --clobber
+          gh release delete-asset "$TAG" signed-payload.zip -R "$GH_REPO" --yes
+          gh api -X PATCH "$release" -F draft=false -F prerelease=false -f make_latest=true --jq '.html_url'
