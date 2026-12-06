@@ -127,6 +127,23 @@ fn a_frame_without_room_for_final_s_picture_is_given_up_and_the_next_makes_it() 
     draws(&gpu, &mut post, [16, 16], [32, 32]);
 }
 
+/// A picture smaller than the window reaches it through FSR 1 where the screen's format allows
+/// it (`Fsr1::supports`), and a flat colour stays flat through EASU and RCAS.
+#[test]
+fn a_scaled_pack_s_picture_reaches_the_window_through_fsr_1() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(gpu) = Fixture::new() else { return };
+    let mut post = gpu.build(pack(None));
+    draws(&gpu, &mut post, [16, 16], [16, 16]);
+    assert!(
+        post.fsr1.is_none(),
+        "nothing is upscaled at the window's size"
+    );
+    draws(&gpu, &mut post, [16, 16], [32, 32]);
+    let expected = crate::gfx::fsr1::Fsr1::supports(post.screen) && pack_fsr1_enabled();
+    assert_eq!(post.fsr1.is_some(), expected, "{:?}", post.screen);
+}
+
 /// A scaled screenshot's frame makes what it draws into without scopes of its own, and its own
 /// scopes found no room: the image of a size of its own and the storage buffers it made may be
 /// invalid, and are dropped for the next frame to make, not kept for every frame after.

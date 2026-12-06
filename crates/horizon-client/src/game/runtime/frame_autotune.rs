@@ -93,6 +93,7 @@ pub(super) fn world_scale(
 
 /// The world's post-processing settings, at the resolution scale `scale` (percent).
 pub(super) fn apply_world_post(r: &mut Renderer, g: &Graphics, scale: u32) {
+    r.set_fsr_upscaler(g.upscaler == horizon_client::graphics::TemporalUpscaler::Fsr);
     r.set_world_post(
         scale as f32 / 100.0,
         g.fxaa,

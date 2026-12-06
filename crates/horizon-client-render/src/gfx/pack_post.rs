@@ -599,6 +599,16 @@ struct Mips {
 struct FinalTarget {
     size: [u32; 2],
     view: wgpu::TextureView,
+    /// The same picture without sRGB decoding, for FSR 1 to filter perceptual values (the
+    /// same view as `view` where the screen's format is not sRGB).
+    filter: wgpu::TextureView,
+}
+
+/// `HORIZON_PACK_FSR1=0`: a scaled pack's picture reaches the window by the plain bilinear
+/// copy, as before FSR 1, to compare the two.
+fn pack_fsr1_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HORIZON_PACK_FSR1").as_deref() != Ok("0"))
 }
 
 struct Targets {
@@ -702,6 +712,9 @@ pub struct PackPost {
     passes: Vec<Pass>,
     /// Shadow cache for temporal reprojection.
     shadow_cache: ShadowCache,
+    /// The Shadow Quality the shadow targets were made at; `run` compares the frame's value
+    /// with it, and starts the pack over at the new one when the setting changes.
+    shadow_quality: f32,
     /// Immutable eligibility of the finalized shadow programs for temporal reuse.
     shadow_cache_eligible: bool,
     /// What draws terrain (`gbuffers_terrain` or its fallback), between `prepare` and `deferred`;
@@ -858,6 +871,17 @@ pub struct PackPost {
     upscale: (wgpu::RenderPipeline, wgpu::BindGroupLayout),
     /// The picture `final` draws while the world's size is not the window's.
     final_target: Option<FinalTarget>,
+    /// AMD's FSR 1, which takes that picture to the window when it is smaller (Resolution
+    /// Scale or Dynamic Resolution below 100%): EASU's edge-aware upscale, then RCAS's
+    /// sharpening at Upscaling Sharpness. Made on first use.
+    fsr1: Option<super::fsr1::Fsr1>,
+    /// Upscaling Sharpness, 0..=1, for FSR 1's RCAS (`set_upscale_sharpness`).
+    upscale_sharpness: f32,
+    /// This frame's smaller picture is left for FSR 3.1 to rebuild (`set_defer_upscale`,
+    /// `deferred`); `upscale_final` takes it to the window where that fails.
+    defer_upscale: bool,
+    /// `final` drew this frame's picture into `final_target` (`deferred`).
+    final_drawn: bool,
     /// Frames in a row given up for want of video memory (`targets.rs`).
     given_up: u32,
     /// What a scaled screenshot's frame made without scopes of its own (`targets.rs`): the
@@ -3252,6 +3276,9 @@ impl PackPost {
             .chain(hand.iter().map(|h| &h.0))
             .chain(&hand_water)
         };
+        // The first shadow map is made at the default quality; the first frame makes it again
+        // at the setting where that differs (`run`).
+        let shadow_quality = 1.0;
         let shadow_targets = shadow_formats.map(|f| {
             let shadow_passes = || every_pass().flat_map(|p| std::iter::once(p).chain(&p.compute));
             let colors = shadow_passes().fold(0u16, |m, p| {
@@ -3278,6 +3305,7 @@ impl PackPost {
                 storage,
                 copied,
                 image_sink,
+                shadow_quality,
             );
             notes.push(format!(
                 "shadow map {0}x{0} over {2} blocks, sunPathRotation {3}, shadowcolor buffers {colors:#b} (two textures: {4:#b}){1}",
@@ -3662,6 +3690,10 @@ impl PackPost {
             copy,
             upscale,
             final_target: None,
+            fsr1: None,
+            upscale_sharpness: 0.85,
+            defer_upscale: false,
+            final_drawn: false,
             given_up: 0,
             unchecked: (0, false),
             screen,
@@ -3673,6 +3705,7 @@ impl PackPost {
                 u
             },
             shadow_cache: Default::default(),
+            shadow_quality,
             shadow_cache_eligible,
         };
         Ok((built, jobs))
@@ -4778,6 +4811,44 @@ impl PackPost {
         self.cloud_draw = clouds.filter(|c| c.quads > 0);
     }
 
+    /// FSR 3.1's jitter for this frame's projection, in clip space (zero: none).
+    pub fn set_jitter(&mut self, clip: [f32; 2]) {
+        self.uniforms.jitter = clip;
+    }
+
+    /// Whether `run` leaves a picture smaller than the window for FSR 3.1 (`deferred`).
+    pub fn set_defer_upscale(&mut self, defer: bool) {
+        self.defer_upscale = defer;
+    }
+
+    /// The picture `final` drew this frame at the render size, in the screen's rows: what
+    /// FSR 3.1 rebuilds the window's picture from. None where the picture is the window's
+    /// size, or `final` drew none (a compute-only one: colortex0 went to the window).
+    pub fn deferred(&self) -> Option<wgpu::TextureView> {
+        (self.final_drawn)
+            .then(|| Some(self.final_target.as_ref()?.view.clone()))
+            .flatten()
+    }
+
+    /// Whether the pack has a `final` pass, which draws its picture.
+    pub fn has_final(&self) -> bool {
+        self.passes.iter().any(|p| p.group == Group::Final)
+    }
+
+    /// depthtex0 as this frame left it (GL's rows and window depth), for FSR 3.1 and frame
+    /// generation; None where the pack writes none (no geometry of its own, no program reading
+    /// depth): the engine's depth is then the picture's.
+    pub fn depth(&self) -> Option<wgpu::TextureView> {
+        (self.blit_depth)
+            .then(|| Some(self.targets.as_ref()?.depth.clone()))
+            .flatten()
+    }
+
+    /// Upscaling Sharpness, 0..=1: how much FSR 1's RCAS sharpens a scaled picture.
+    pub fn set_upscale_sharpness(&mut self, sharpness: f32) {
+        self.upscale_sharpness = sharpness.clamp(0.0, 1.0);
+    }
+
     /// Beacon beams (before water depth writes), translucent terrain, then the remaining late
     /// entity parts.
     fn draw_translucent(
@@ -5250,6 +5321,8 @@ impl PackPost {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         shadow.resolution.hash(&mut hasher);
+        frame.shadow_quality.to_bits().hash(&mut hasher);
+        frame.max_shadow_distance.hash(&mut hasher);
         shadow.distance.to_bits().hash(&mut hasher);
         shadow.render_mul.to_bits().hash(&mut hasher);
         shadow.interval.to_bits().hash(&mut hasher);
@@ -5344,6 +5417,17 @@ impl PackPost {
         pages: &[TerrainPage],
         terrain: &mut TerrainDraw<'_>,
     ) -> bool {
+        // Another Shadow Quality makes the shadow map at another size. Its textures are bound
+        // throughout the pack's passes, so the pack starts over as a freshly loaded one does,
+        // which makes the map again at the new size and forgets every bind group naming the
+        // old one; the setting changes rarely.
+        if self.shadow_quality != frame.shadow_quality {
+            self.shadow_quality = frame.shadow_quality;
+            if let Some(shadow) = &mut self.shadow_targets {
+                shadow.set_quality(frame.shadow_quality);
+            }
+            self.reset_history(device);
+        }
         if !self.fit(device, queue, size, window) {
             return false;
         }
@@ -5763,6 +5847,7 @@ impl PackPost {
                 .as_ref()
                 .map(|t| &t[main(m, i) ^ usize::from(alt)])
         };
+        self.final_drawn = shown && self.final_target.is_some();
         // Without `final`, colortex0 holds floats (`new` refuses an integer one).
         if !shown {
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -5789,6 +5874,52 @@ impl PackPost {
             rp.set_pipeline(&self.copy.0);
             rp.set_bind_group(0, &group, &[]);
             rp.draw(0..3, 0..1);
+        } else if self.final_target.is_some() && !self.defer_upscale {
+            self.upscale_final(device, queue, encoder, screen, size, window);
+        }
+        true
+    }
+
+    /// `final`'s picture at the render size onto the window (`screen`): FSR 1 where it is
+    /// smaller and the screen's format allows it, else one bilinear copy. `run` does it,
+    /// unless FSR 3.1 takes the picture (`set_defer_upscale`) and the caller does it where
+    /// FSR 3.1 fails.
+    pub fn upscale_final(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &wgpu::TextureView,
+        size: [u32; 2],
+        window: [u32; 2],
+    ) {
+        let overwrite = wgpu::Operations {
+            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            store: wgpu::StoreOp::Store,
+        };
+        let final_view = self.final_target.as_ref().map(|t| t.view.clone());
+        let final_filter = self.final_target.as_ref().map(|t| t.filter.clone());
+        if let Some(picture) = &final_filter
+            && size[0] <= window[0]
+            && size[1] <= window[1]
+            && pack_fsr1_enabled()
+            && super::fsr1::Fsr1::supports(self.screen)
+        {
+            // A smaller picture onto the window with FSR 1. The pack's `final` drew it in the
+            // window's format, so it reads as the window would have shown it, before any
+            // sharpening: the filters see its perceptual values (`FinalTarget::filter`).
+            let format = self.screen;
+            let fsr1 = self
+                .fsr1
+                .get_or_insert_with(|| super::fsr1::Fsr1::new(device, queue, format));
+            fsr1.upscale(
+                encoder,
+                picture,
+                size,
+                screen,
+                window,
+                self.upscale_sharpness,
+            );
         } else if let Some(picture) = &final_view {
             // The picture at the world's size onto the window: one upscale, smoothly.
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -5815,7 +5946,6 @@ impl PackPost {
             rp.set_bind_group(0, &group, &[]);
             rp.draw(0..3, 0..1);
         }
-        true
     }
 }
 

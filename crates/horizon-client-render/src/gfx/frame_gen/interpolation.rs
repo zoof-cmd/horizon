@@ -68,6 +68,9 @@ pub struct Inputs<'a> {
     /// The optical flow from the previous frame's `color` to this one's
     /// (`OpticalFlow::vectors`, `scene_change`).
     pub flow_vectors: &'a wgpu::TextureView,
+    /// The size the optical flow ran at (`OpticalFlow::size`): its vectors are in its
+    /// pixels.
+    pub flow_size: [u32; 2],
     pub scene_change: &'a wgpu::Buffer,
 }
 
@@ -409,8 +412,8 @@ impl Interpolation {
         let previous = previous_texture.create_view(&Default::default());
         let display = self.display.map(|v| v as i32);
         let render = inputs.render_size.map(|v| v as i32);
-        let flow_size = self
-            .display
+        let flow_size = inputs
+            .flow_size
             .map(|v| v.div_ceil(super::optical_flow::BLOCK_SIZE) as i32);
         let base = Params {
             reproject: inputs.reproject.to_cols_array_2d(),
@@ -423,7 +426,7 @@ impl Interpolation {
             render_size: render,
             display_size: display,
             jitter: inputs.jitter,
-            optical_flow_scale: self.display.map(|v| 1.0 / v as f32),
+            optical_flow_scale: inputs.flow_size.map(|v| 1.0 / v.max(1) as f32),
             optical_flow_size: flow_size,
             reset: u32::from(reset),
             tan_half_fov: (0.5 * inputs.fov_y).tan() * render[0] as f32 / render[1].max(1) as f32,
@@ -740,7 +743,7 @@ mod tests {
             );
         }
         let object_motion = object_motion.create_view(&Default::default());
-        let mut flow = OpticalFlow::new(&device, size);
+        let mut flow = OpticalFlow::new(&device, size, false);
         let mut interpolation = Interpolation::new(&device, size);
         let frames: Vec<_> = shifts
             .iter()
@@ -795,6 +798,7 @@ mod tests {
                     fov_y: 1.2,
                     reset: i == 0,
                     flow_vectors: flow.vectors(),
+                    flow_size: flow.size(),
                     scene_change: flow.scene_change(),
                 },
             );

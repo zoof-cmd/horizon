@@ -3,11 +3,12 @@ name: zoof release
 # Artifacts: horizon-linux-x86_64.tar.gz, horizon-windows-x64.zip (each with horizon-native-build), horizon-source.tar.gz,
 # horizon-sdk-linux-x86_64.tar.gz and horizon-sdk-windows-x64.tar.gz (the prebuilt game for native mods, when they
 # build), SHA256SUMS.
-# Published to GitHub Releases with tag nightly-<YYYY-MM-DD>-<short-sha>.
+# Published to GitHub Releases with tag nightly-<YYYY-MM-DD>-<short-sha>; a test/** branch gets a pre-release
+# tagged test-<branch>-<short-sha> instead.
 on:
   workflow_dispatch:
   push:
-    branches: [main, release/nightly-android]
+    branches: [main, release/nightly-android, 'test/**']
     paths:
       - 'crates/**'
       - 'Cargo.*'
@@ -473,6 +474,12 @@ jobs:
           SHORT=${GITHUB_SHA:0:7}
           TAG="nightly-${DATE}-${SHORT}"
           TITLE="Nightly ${DATE} · ${SHORT}"
+          # A test branch: a pre-release of its own, never the latest.
+          if [ "${GITHUB_REF_NAME}" != "main" ]; then
+            BRANCH=$(echo "${GITHUB_REF_NAME}" | tr '/' '-')
+            TAG="test-${BRANCH}-${SHORT}"
+            TITLE="Test ${GITHUB_REF_NAME} · ${SHORT}"
+          fi
           echo "date=${DATE}" >> "$GITHUB_OUTPUT"
           echo "short=${SHORT}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -520,8 +527,14 @@ jobs:
           SDK_ASSETS: ${{ steps.sdk_assets.outputs.assets }}
         run: |
           cd dist
-          gh release create "$TAG" --target "${GITHUB_SHA}" --latest \
-            --title "$TITLE" --notes "Nightly build from commit ${GITHUB_SHA:0:7}" \
+          if [ "${GITHUB_REF_NAME}" = "main" ]; then
+            KIND=(--latest); NOTES="Nightly build from commit ${GITHUB_SHA:0:7}"
+          else
+            KIND=(--prerelease --latest=false)
+            NOTES="Test build of ${GITHUB_REF_NAME} (commit ${GITHUB_SHA:0:7}), not a nightly: for testing only."
+          fi
+          gh release create "$TAG" --target "${GITHUB_SHA}" "${KIND[@]}" \
+            --title "$TITLE" --notes "$NOTES" \
             horizon-linux-x86_64.tar.gz \
             horizon-windows-x64.zip \
             armorizon-release-arm64-v8a.apk \

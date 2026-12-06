@@ -9145,6 +9145,8 @@ impl Game<'_> {
             sky,
             shadow_scene_revision: (self.world.revision, self.world.chunks.membership_revision()),
             shadow_cache: self.settings.horizon.shadow_cache,
+            shadow_quality: self.settings.horizon.shadow_quality,
+            max_shadow_distance: self.settings.horizon.max_shadow_distance,
             distance,
             detail_distance: (self.streaming.radius * 16) as f32,
             depth_far,

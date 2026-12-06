@@ -321,11 +321,16 @@ impl PackPost {
                     format: self.screen,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
+                    // FSR 1 reads an sRGB picture without decoding it (`FinalTarget::filter`).
+                    view_formats: &[self.screen.remove_srgb_suffix()],
                 });
                 FinalTarget {
                     size,
                     view: texture.create_view(&Default::default()),
+                    filter: texture.create_view(&wgpu::TextureViewDescriptor {
+                        format: Some(self.screen.remove_srgb_suffix()),
+                        ..Default::default()
+                    }),
                 }
             });
         }
