@@ -341,6 +341,7 @@ impl Opt {
             Opt::PadVibrationStrength => "horizon.options.vibration_strength",
             Opt::PadImpulseStrength => "horizon.options.impulse_strength",
             Opt::PadPlayInBackground => "horizon.options.play_in_background",
+            Opt::PadTouch => "horizon.options.touch_controls",
             Opt::PadAdaptiveTriggers => "horizon.options.adaptive_triggers",
             Opt::PadLightbar => "horizon.options.lightbar",
             Opt::PadLookSensitivity => "horizon.options.look_sensitivity",
@@ -924,6 +925,7 @@ impl Opt {
             Opt::PadEnabled => on_off(s.controller.enabled),
             Opt::PadVibration => on_off(s.controller.vibration),
             Opt::PadPlayInBackground => on_off(s.controller.play_in_background),
+            Opt::PadTouch => on_off(s.controller.touch),
             Opt::PadAdaptiveTriggers => on_off(s.controller.adaptive_triggers),
             Opt::PadGameplayGuide => tr(match s.controller.guide_detail {
                 gamepad::GuideDetail::Full => "horizon.options.gameplay_guide.full",
@@ -1265,6 +1267,7 @@ impl Opt {
             Opt::JapaneseGlyphs => s.japanese_glyphs = !s.japanese_glyphs,
             Opt::PadEnabled => s.controller.enabled = !s.controller.enabled,
             Opt::PadVibration => s.controller.vibration = !s.controller.vibration,
+            Opt::PadTouch => s.controller.touch = !s.controller.touch,
             Opt::PadPlayInBackground => {
                 s.controller.play_in_background = !s.controller.play_in_background
             }

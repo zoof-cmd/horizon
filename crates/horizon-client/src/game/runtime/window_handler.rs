@@ -757,6 +757,16 @@ impl ApplicationHandler for Game<'_> {
             self.touch(event_loop, id, touch);
             return;
         }
+        // A finger: the touch controls, or a menu's mouse (pad/touch.rs), when they are on.
+        if let WindowEvent::Touch(touch) = &event
+            && self.window.as_ref().is_some_and(|w| w.id() == id)
+            && !self.scripted_run()
+            && !self.unclaimed_window
+            && !self.loading_overlay_preview_active()
+            && self.touch_window_event(event_loop, id, touch)
+        {
+            return;
+        }
         let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
             && !self.scripted_run()
             && !self.unclaimed_window

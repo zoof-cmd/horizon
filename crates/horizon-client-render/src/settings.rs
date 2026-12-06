@@ -995,6 +995,8 @@ pub enum Opt {
     /// How hard an Xbox pad's impulse triggers buzz (`PadSettings::impulse_strength`).
     PadImpulseStrength,
     PadPlayInBackground,
+    /// The on-screen touch controls (`PadSettings::touch`).
+    PadTouch,
     PadAdaptiveTriggers,
     PadLightbar,
     PadLookSensitivity,

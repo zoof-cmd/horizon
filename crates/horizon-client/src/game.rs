@@ -5439,6 +5439,7 @@ impl Game<'_> {
         self.draw_studio_bars(batch);
         if show_hud {
             self.draw_pad_guide(batch, guide_from);
+            self.draw_touch_controls(batch);
         }
     }
 

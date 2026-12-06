@@ -644,6 +644,9 @@ pub struct PadSettings {
     pub vibration: bool,
     /// The pad keeps driving the game while its window has no focus.
     pub play_in_background: bool,
+    /// The on-screen touch controls (`touch` in horizon-client-render) show in play, and a
+    /// finger on a menu is its mouse. Off by default: only a touch screen needs them.
+    pub touch: bool,
     /// A DualSense's triggers push back (Horizon's; docs/controllers.md).
     pub adaptive_triggers: bool,
     /// An Xbox One pad's impulse triggers buzz with the handles (docs/controllers.md).
@@ -708,6 +711,7 @@ impl Default for PadSettings {
             enabled: true,
             vibration: true,
             play_in_background: false,
+            touch: false,
             adaptive_triggers: true,
             impulse_triggers: true,
             block_vibration: true,
@@ -780,6 +784,7 @@ impl PadSettings {
                 "enabled" => s.enabled = flag(s.enabled),
                 "vibration" => s.vibration = flag(s.vibration),
                 "playInBackground" => s.play_in_background = flag(s.play_in_background),
+                "touch" => s.touch = flag(s.touch),
                 "adaptiveTriggers" => s.adaptive_triggers = flag(s.adaptive_triggers),
                 "impulseTriggers" => s.impulse_triggers = flag(s.impulse_triggers),
                 "blockVibration" => s.block_vibration = flag(s.block_vibration),
@@ -940,6 +945,7 @@ impl PadSettings {
             "playInBackground:{}\n",
             bool_text(self.play_in_background)
         ));
+        text.push_str(&format!("touch:{}\n", bool_text(self.touch)));
         text.push_str(&format!(
             "radialMode:{}\nradialStick:{}\n",
             self.radial_mode.name(),
@@ -2143,6 +2149,9 @@ bind_key.hotbar.2:north
         assert!(!on.play_in_background);
         on.play_in_background = true;
         assert!(PadSettings::parse(&on.serialize()).play_in_background);
+        assert!(!on.touch);
+        on.touch = true;
+        assert!(PadSettings::parse(&on.serialize()).touch);
     }
 
     #[test]
