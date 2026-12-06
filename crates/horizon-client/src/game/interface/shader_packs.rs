@@ -549,6 +549,14 @@ impl Game<'_> {
             Dim::Nether => -1,
             Dim::End => 1,
         };
+        // Shadow Quality is in a classic pack's macros (`MC_SHADOW_QUALITY`): another one
+        // compiles the pack again, as a change of its options does.
+        if !native
+            && let Some(renderer) = &mut self.renderer
+            && renderer.set_pack_shadow_quality(self.settings.horizon.shadow_quality)
+        {
+            renderer.unload_shader_pack();
+        }
         if native {
             // One of Horizon's own packs (game/modding/native_shaders.rs).
             self.tick_native_shader_pack(&path);

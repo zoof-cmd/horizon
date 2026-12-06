@@ -2,7 +2,7 @@
 //! light above paper white, lands halfway, and HDR's last pass shows it as a real frame.
 
 use super::optical_flow::tests as of;
-use super::{Camera, FrameGen};
+use super::{Camera, FrameGen, motion};
 use crate::gfx::{hdr, hud_coverage, world_post::Post};
 use glam::Mat4;
 
@@ -88,6 +88,7 @@ struct Run {
     queue: wgpu::Queue,
     post: Post,
     fg: FrameGen,
+    motion: wgpu::TextureView,
     camera: Camera,
     config: wgpu::SurfaceConfiguration,
 }
@@ -110,6 +111,9 @@ impl Run {
             view_formats: &[],
         });
         let depth = depth.create_view(&Default::default());
+        // The motion of what moves on its own: nothing moves here, but the pass reads it.
+        let motion = texture(&device, motion::FORMAT);
+        let motion_view = motion.create_view(&Default::default());
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
@@ -124,6 +128,20 @@ impl Run {
             }),
             ..Default::default()
         });
+        // No motion: the pass reads nothing moving.
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &motion_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
         queue.submit([encoder.finish()]);
         let mut fg = FrameGen::new();
         let atlas = of::upload(&device, &queue, [1, 1], &[0; 4]);
@@ -131,9 +149,8 @@ impl Run {
         Some(Self {
             post: Post::new(&device, FLOAT),
             fg,
+            motion: motion_view,
             camera: Camera {
-                jittered: Mat4::IDENTITY,
-                view_proj: Mat4::IDENTITY,
                 depth,
                 render_size: SIZE,
                 jitter: [0.0; 2],
@@ -167,9 +184,15 @@ impl Run {
         let source = upload(device, queue, pixels);
         self.post
             .finish_with(&mut encoder, &world, &self.post.bind(device, &source), None);
-        let made = self
-            .fg
-            .generate(device, queue, &mut encoder, made, &self.camera, Some(PEAK));
+        let made = self.fg.generate(
+            device,
+            queue,
+            &mut encoder,
+            made,
+            &self.camera,
+            Some(PEAK),
+            &self.motion,
+        );
         queue.submit([encoder.finish()]);
         self.camera.reproject = Some(Mat4::IDENTITY);
         made

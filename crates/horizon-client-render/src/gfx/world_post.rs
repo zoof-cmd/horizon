@@ -8,12 +8,70 @@
 //! vectors are the camera's, so what moves on its own leans on the neighbourhood
 //! clamp alone.
 
-use glam::{DMat4, DVec3, Mat4, Vec2};
+mod fsr;
+
+use std::cell::Cell;
+
+use glam::{DMat4, DVec3, Mat4, Vec2, Vec4};
+use sp_fidelity::fsr3upscaler::{
+    ffx_fsr3_upscaler_get_jitter_offset, ffx_fsr3_upscaler_get_jitter_phase_count,
+};
 
 /// The least a world is scaled to when memory runs out.
 const MIN_SCALE: f32 = 0.25;
 /// The TAA history format: 8 bits would band as frames accumulate.
 const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The motion texture's format (`frame_gen/motion.rs`): the picture's light in
+/// four halves, the vector of what moves on its own in the first two.
+const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// What FSR 3.1 writes its picture to, as storage: a format every GPU can.
+const FSR_OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// Which temporal upscaler rebuilds the world while TAA is on (`Post::set_upscaler`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpscalerKind {
+    /// Horizon's own TAA (`world_post.wgsl`).
+    #[default]
+    Taa,
+    /// AMD FidelityFX Super Resolution 3.1's upscaler (`fsr.rs`).
+    Fsr,
+}
+
+/// `HORIZON_UPSCALER=taa|fsr`: the upscaler whatever the setting, to compare them.
+fn upscaler_override() -> Option<UpscalerKind> {
+    match std::env::var("HORIZON_UPSCALER")
+        .ok()?
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "taa" => Some(UpscalerKind::Taa),
+        "fsr" => Some(UpscalerKind::Fsr),
+        _ => None,
+    }
+}
+
+/// FSR 3.1 for one world size and output size: its context, the motion texture at the world's
+/// size, and the picture it writes at the output's, with the bindings that show it.
+struct FsrPath {
+    render: [u32; 2],
+    output: [u32; 2],
+    upscaler: fsr::FsrUpscaler,
+    motion: fsr::MotionTexture,
+    picture: wgpu::TextureView,
+    show: wgpu::BindGroup,
+    /// No frame went through it yet: the first starts FSR's history over.
+    fresh: Cell<bool>,
+    /// Made for a `shaders/` pack's picture (`finish_pack_fsr`): its motion reads the pack's
+    /// depth, turned into the engine's (`pack_depth`).
+    pack: bool,
+}
+
+/// A `shaders/` pack's depthtex0 in the engine's convention, for FSR 3.1 and frame generation:
+/// the screen's rows and reversed depth (`fsr_pack_depth.wgsl`), at the pack's render size.
+struct PackDepth {
+    size: [u32; 2],
+    view: wgpu::TextureView,
+}
 
 struct WorldTarget {
     size: [u32; 2],
@@ -27,12 +85,17 @@ struct WorldTarget {
 }
 
 /// TAA's two history textures at the output size (the world's, times the upscale), written
-/// in turn: `resolve[i]` writes `history[i]` from the world and `history[1 - i]`; `show[i]`
+/// in turn: `accumulate[i]` writes `history[i]` from the world and `history[1 - i]`; `show[i]`
 /// copies `history[i]` to the screen.
 struct History {
     size: [u32; 2],
     history: [wgpu::TextureView; 2],
-    resolve: [wgpu::BindGroup; 2],
+    /// This frame's picture, rebuilt at the output size (`fs_upsample`).
+    upsampled: wgpu::TextureView,
+    /// The upsample's bindings: the world and the uniform.
+    upsample: wgpu::BindGroup,
+    /// The accumulation's bindings, one per history slot.
+    accumulate: [wgpu::BindGroup; 2],
     show: [wgpu::BindGroup; 2],
 }
 
@@ -44,18 +107,22 @@ struct TaaUniform {
     reproject: [[f32; 4]; 4],
     /// xy: this frame's jitter in clip space; z: 1 when the history is unusable.
     jitter: [f32; 4],
+    /// The render size (xy) and the output size (zw).
+    sizes: [f32; 4],
 }
 
 /// TAA's GPU resources, absent when the device cannot compile the shader.
 struct TaaResources {
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
+    upsample_layout: wgpu::BindGroupLayout,
+    accumulate_layout: wgpu::BindGroupLayout,
+    upsample: wgpu::RenderPipeline,
+    accumulate: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
 }
 
 /// One frame handed to an upscaler backend: the jittered world at `render_size` and what
-/// it needs to rebuild it at `output_size`. The motion is the camera's alone (`reproject`);
-/// objects that move on their own carry no motion vectors yet.
+/// it needs to rebuild it at `output_size`. The motion is the camera's alone (`reproject`),
+/// and what moves on its own carries its own (`motion`).
 // Only TAA reads it so far; a vendor backend reads the rest (#12918).
 #[allow(dead_code)]
 pub(super) struct UpscaleFrame<'a> {
@@ -63,6 +130,8 @@ pub(super) struct UpscaleFrame<'a> {
     pub color: &'a wgpu::TextureView,
     /// The world's depth, at `render_size`.
     pub depth: &'a wgpu::TextureView,
+    /// The motion of what moves on its own, at `render_size` (`motion.wgsl`).
+    pub motion: &'a wgpu::BindGroup,
     pub render_size: [u32; 2],
     pub output_size: [u32; 2],
     /// The jitter in clip space, as added to the projection.
@@ -110,7 +179,6 @@ impl UpscalerBackend for TaaResources {
         taa: &'t History,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) -> &'t wgpu::BindGroup {
-        // The resolve bind group already samples `frame.color` and `frame.depth`.
         let i = (frame.index % 2) as usize;
         let uniform = TaaUniform {
             reproject: frame.reproject,
@@ -120,27 +188,59 @@ impl UpscalerBackend for TaaResources {
                 if frame.reset { 1.0 } else { 0.0 },
                 0.0,
             ],
+            sizes: [
+                frame.render_size[0] as f32,
+                frame.render_size[1] as f32,
+                frame.output_size[0] as f32,
+                frame.output_size[1] as f32,
+            ],
         };
         uploads.buffer(encoder, &self.uniform, 0, bytemuck::bytes_of(&uniform));
-        let attachments = [Some(wgpu::RenderPassColorAttachment {
-            view: &taa.history[i],
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                store: wgpu::StoreOp::Store,
-            },
-        })];
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Horizon TAA"),
-            timestamp_writes: timing.and_then(|t| t.writes(self.name())),
-            color_attachments: &attachments,
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &taa.resolve[i], &[]);
-        pass.draw(0..3, 0..1);
-        drop(pass);
+        let mut timing = timing;
+        // The upsample: this frame's picture at the output size, each pixel the
+        // jittered world's sample nearest it and how near it was.
+        {
+            let attachments = [Some(wgpu::RenderPassColorAttachment {
+                view: &taa.upsampled,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })];
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Horizon TAA upsample"),
+                timestamp_writes: timing.as_deref_mut().and_then(|t| t.writes("TAA upsample")),
+                color_attachments: &attachments,
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.upsample);
+            pass.set_bind_group(0, &taa.upsample, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        // The accumulation: this frame's picture blended into the history.
+        {
+            let attachments = [Some(wgpu::RenderPassColorAttachment {
+                view: &taa.history[i],
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })];
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Horizon TAA"),
+                timestamp_writes: timing.and_then(|t| t.writes(self.name())),
+                color_attachments: &attachments,
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.accumulate);
+            pass.set_bind_group(0, &taa.accumulate[i], &[]);
+            pass.set_bind_group(1, frame.motion, &[]);
+            pass.draw(0..3, 0..1);
+        }
         &taa.show[i]
     }
 }
@@ -150,10 +250,10 @@ pub struct Post {
     sampler: wgpu::Sampler,
     copy: wgpu::RenderPipeline,
     fxaa: wgpu::RenderPipeline,
-    /// Contrast-adaptive sharpening of TAA's upscaled picture: the jittered frames are
-    /// spread over more output pixels, and the blend softens edges.
-    sharpen: wgpu::RenderPipeline,
-    /// The strength `sharpen` was built with (`set_sharpness`), and what rebuilding it takes.
+    /// AMD's RCAS: the upscaled picture's edges get their crispness back, where
+    /// the range around them allows it.
+    rcas: wgpu::RenderPipeline,
+    /// The strength `rcas` was built with (`set_sharpness`), and what rebuilding it takes.
     sharpness: f32,
     shader: wgpu::ShaderModule,
     pipeline_layout: wgpu::PipelineLayout,
@@ -174,6 +274,12 @@ pub struct Post {
     /// The world is jittered this frame: with `taa_on`, or for a native pack that resolves its
     /// own (`Capabilities::jitter`), which reads the offset in `frame.jitter`.
     jitter_on: bool,
+    /// The layout of the motion's bindings (TAA's second group).
+    motion_layout: wgpu::BindGroupLayout,
+    /// The motion of what moves on its own this frame, for TAA's reprojection.
+    motion: Option<wgpu::BindGroup>,
+    /// The bindings for a frame without motion: one texel of nothing.
+    no_motion: wgpu::BindGroup,
     target: Option<WorldTarget>,
     taa_resources: Option<TaaResources>,
     /// Frames jittered so far (the Halton index), and which history the next resolve writes.
@@ -182,6 +288,31 @@ pub struct Post {
     taa_previous: Option<(DMat4, DVec3)>,
     taa_this_frame: TaaUniform,
     light_key: Option<LightKey>,
+    /// The upscaler the Upscaler setting picks (`set_upscaler`).
+    upscaler: UpscalerKind,
+    /// FSR's motion pass, where the device has what FSR 3.1 needs; None keeps TAA.
+    fsr_motion: Option<fsr::MotionPass>,
+    /// FSR at this frame's sizes, made by `prepare` while it runs.
+    fsr: Option<FsrPath>,
+    /// FSR could not be made or failed a frame: TAA takes over until the game restarts.
+    fsr_failed: Cell<bool>,
+    /// When FSR last ran, for its frame time.
+    fsr_last: Cell<Option<std::time::Instant>>,
+    /// The camera's near and far planes' distances and its vertical field of view in
+    /// radians, from this frame's projection (`jitter`), for FSR.
+    camera_planes: [f32; 3],
+    /// This frame is a `shaders/` pack's (`set_pack_frame`).
+    pack_frame: bool,
+    /// FSR 3.1 rebuilds the pack's picture this frame (`jitter`): it runs with the Upscaler on
+    /// FSR while the pack draws smaller than the window.
+    pack_fsr: bool,
+    /// The pack's unjittered projection and camera last frame, for its motion vectors.
+    pack_previous: Option<(DMat4, DVec3)>,
+    /// The window's size the pack's picture is rebuilt to.
+    pack_output: [u32; 2],
+    /// The pack's depth in the engine's convention, and what converts it.
+    pack_depth: Option<PackDepth>,
+    pack_depth_pipeline: Option<fsr::PackDepthPipelines>,
 }
 
 /// What the colour TAA's history keeps was drawn under: a change makes the history unusable.
@@ -272,66 +403,134 @@ impl Post {
                 cache: None,
             })
         };
+        // The motion of what moves on its own: its own group, changed every frame,
+        // while the history's bindings stay.
+        let motion_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Horizon TAA motion bindings"),
+            entries: &[texture(0, float)],
+        });
+        // A frame without motion: one texel of nothing.
+        let blank_motion = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Horizon TAA blank motion"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: MOTION_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let no_motion = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Horizon TAA blank motion"),
+            layout: &motion_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&blank_motion),
+            }],
+        });
         let taa_resources = {
-            let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Horizon TAA bindings"),
-                entries: &[
-                    texture(0, float),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    texture(2, float),
-                    // A depth view through an unfilterable float binding: the
-                    // texel is the same, and the GLSL backend can read it.
-                    texture(3, wgpu::TextureSampleType::Float { filterable: false }),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 4,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
+            // The upsample reads the world and the uniform.
+            let upsample_layout =
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Horizon TAA upsample bindings"),
+                    entries: &[
+                        texture(0, float),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 4,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
                         },
-                        count: None,
-                    },
-                ],
-            });
-            let taa_pipeline_layout =
+                    ],
+                });
+            // The accumulation reads the world, the history, the depth and the
+            // picture the upsample made.
+            let accumulate_layout =
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Horizon TAA accumulation bindings"),
+                    entries: &[
+                        texture(0, float),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                        texture(2, float),
+                        // A depth view through an unfilterable float binding: the
+                        // texel is the same, and the GLSL backend can read it.
+                        texture(3, wgpu::TextureSampleType::Float { filterable: false }),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 4,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
+                        texture(6, float),
+                    ],
+                });
+            let upsample_pipeline_layout =
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Horizon TAA upsample"),
+                    bind_group_layouts: &[Some(&upsample_layout)],
+                    ..Default::default()
+                });
+            let accumulate_pipeline_layout =
                 device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("Horizon TAA"),
-                    bind_group_layouts: &[Some(&taa_layout)],
+                    bind_group_layouts: &[Some(&accumulate_layout), Some(&motion_layout)],
                     ..Default::default()
                 });
             let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-            let taa_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Horizon TAA"),
-                layout: Some(&taa_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_post"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_taa"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: HISTORY_FORMAT,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
+            let taa_pipeline = |label, layout, entry| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_post"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HISTORY_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            let upsample = taa_pipeline(
+                "Horizon TAA upsample",
+                &upsample_pipeline_layout,
+                "fs_upsample",
+            );
+            let accumulate =
+                taa_pipeline("Horizon TAA", &accumulate_pipeline_layout, "fs_accumulate");
             let internal = pollster::block_on(internal.pop());
             match internal.or(pollster::block_on(validation.pop())) {
                 None => {
@@ -342,8 +541,10 @@ impl Post {
                         mapped_at_creation: false,
                     });
                     Some(TaaResources {
-                        layout: taa_layout,
-                        pipeline: taa_pipeline,
+                        upsample_layout,
+                        accumulate_layout,
+                        upsample,
+                        accumulate,
                         uniform,
                     })
                 }
@@ -359,12 +560,21 @@ impl Post {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        // FSR 3.1 where the device was given the features it asks for (`surface_setup.rs`)
+        // and has the storage textures its passes bind.
+        let fsr_storage = sp_fidelity_wgpu::storage_textures_per_stage(
+            sp_fidelity::types::FfxEffect::Fsr3Upscaler,
+        );
+        let fsr_motion = (sp_fidelity_wgpu::features_for(device.features()).is_some()
+            && fsr_storage
+                .is_some_and(|n| device.limits().max_storage_textures_per_shader_stage >= n))
+        .then(|| fsr::MotionPass::new(device, &motion_layout));
         Self {
             shader: shader.clone(),
             pipeline_layout: pipeline_layout.clone(),
             copy: pipeline("fs_copy", &pipeline_layout, format),
             fxaa: pipeline("fs_fxaa", &pipeline_layout, format),
-            sharpen: sharpen_pipeline(device, &shader, &pipeline_layout, format, 0.85),
+            rcas: rcas_pipeline(device, &shader, &pipeline_layout, format, 0.85),
             sharpness: 0.85,
             layout,
             sampler,
@@ -376,13 +586,404 @@ impl Post {
             upscale_held: false,
             taa_on: false,
             jitter_on: false,
+            motion_layout,
+            motion: None,
+            no_motion,
             target: None,
             taa_resources,
             taa_frame: 0,
             taa_previous: None,
             taa_this_frame: bytemuck::Zeroable::zeroed(),
             light_key: None,
+            upscaler: UpscalerKind::Taa,
+            fsr_motion,
+            fsr: None,
+            fsr_failed: Cell::new(false),
+            fsr_last: Cell::new(None),
+            camera_planes: [0.05, 1000.0, 1.0],
+            pack_frame: false,
+            pack_fsr: false,
+            pack_previous: None,
+            pack_output: [1, 1],
+            pack_depth: None,
+            pack_depth_pipeline: None,
         }
+    }
+
+    /// Whether this frame is a `shaders/` pack's, set before `jitter`: with the Upscaler on
+    /// FSR, FSR 3.1 then rebuilds the pack's picture (`finish_pack_fsr`) in FSR 1's place.
+    pub(super) fn set_pack_frame(&mut self, pack: bool) {
+        self.pack_frame = pack;
+    }
+
+    /// FSR 3.1 rebuilds a `shaders/` pack's picture this frame: the pack draws jittered
+    /// (`pack_jitter_clip`) and leaves its picture to `finish_pack_fsr`.
+    pub(super) fn pack_fsr_running(&self) -> bool {
+        self.pack_fsr
+    }
+
+    /// The jitter a `shaders/` pack's projection takes this frame, in clip space; zero
+    /// unless FSR 3.1 rebuilds its picture.
+    pub(super) fn pack_jitter_clip(&self) -> [f32; 2] {
+        if self.pack_fsr {
+            self.jitter_clip()
+        } else {
+            [0.0; 2]
+        }
+    }
+
+    /// Whether FSR 3.1 could take a pack's frame: picked, available, and an SDR frame.
+    fn pack_fsr_wanted(&self) -> bool {
+        self.pack_frame
+            && self.upscaler == UpscalerKind::Fsr
+            && self.fsr_motion.is_some()
+            && !self.fsr_failed.get()
+            && self.format != wgpu::TextureFormat::Rgba16Float
+    }
+
+    /// A pack frame's jitter for FSR 3.1: its sequence at the pack's render size, and the
+    /// reprojection of the pack's camera since the last frame, for the motion vectors.
+    fn pack_jitter(
+        &mut self,
+        size: [u32; 2],
+        output: [u32; 2],
+        view_proj: Mat4,
+        camera: DVec3,
+    ) -> Mat4 {
+        self.taa_on = false;
+        self.taa_previous = None;
+        self.jitter_on = true;
+        self.pack_fsr = true;
+        self.pack_output = output;
+        self.taa_frame = self.taa_frame.wrapping_add(1);
+        self.camera_planes = camera_planes(view_proj);
+        let phases =
+            ffx_fsr3_upscaler_get_jitter_phase_count(size[0] as i32, output[0] as i32).max(1);
+        let i = (self.taa_frame % phases as u32) as i32;
+        let (x, y) = ffx_fsr3_upscaler_get_jitter_offset(i, phases).unwrap_or((0.0, 0.0));
+        let jitter = Vec2::new(x, -y) * 2.0 / Vec2::new(size[0] as f32, size[1] as f32);
+        let current = view_proj.as_dmat4();
+        let (reproject, reset) = match self.pack_previous {
+            Some((previous, previous_camera)) => (
+                reprojection(previous, previous_camera, current, camera),
+                0.0,
+            ),
+            None => (DMat4::IDENTITY, 1.0),
+        };
+        self.pack_previous = Some((current, camera));
+        self.taa_this_frame = TaaUniform {
+            reproject: reproject.as_mat4().to_cols_array_2d(),
+            jitter: [jitter.x, jitter.y, reset, 0.0],
+            sizes: [
+                size[0] as f32,
+                size[1] as f32,
+                output[0] as f32,
+                output[1] as f32,
+            ],
+        };
+        Mat4::from_translation(jitter.extend(0.0))
+    }
+
+    /// The pack's depth at `size` in the engine's convention, made where missing.
+    fn fit_pack_depth(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+        if self.pack_depth.as_ref().is_some_and(|d| d.size == size) {
+            return;
+        }
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Shader pack depth for FSR"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        self.pack_depth = Some(PackDepth { size, view });
+    }
+
+    /// A `shaders/` pack's depthtex0 (GL's rows and window depth; `from_pack`), or the
+    /// engine's own depth where the pack wrote none, into the engine's convention at its size:
+    /// what FSR 3.1's motion and depth, and frame generation, read.
+    pub(super) fn convert_pack_depth(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pack_depth: &wgpu::TextureView,
+        from_pack: bool,
+    ) -> wgpu::TextureView {
+        let texture = pack_depth.texture();
+        let size = [texture.width(), texture.height()];
+        self.fit_pack_depth(device, size);
+        let pipelines = self
+            .pack_depth_pipeline
+            .get_or_insert_with(|| fsr::pack_depth_pipeline(device));
+        let layout = &pipelines.layout;
+        let pipeline = if from_pack {
+            &pipelines.convert
+        } else {
+            &pipelines.copy
+        };
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Shader pack depth for FSR"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(pack_depth),
+            }],
+        });
+        let target = &self.pack_depth.as_ref().expect("fitted above").view;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Shader pack depth for FSR"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: target,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        target.clone()
+    }
+
+    /// FSR 3.1 rebuilds a `shaders/` pack's `picture` (what its `final` drew at the render
+    /// size, in the screen's rows) onto `screen`, from the depth `convert_pack_depth` made
+    /// this frame (`depth`), which its motion vectors read too.
+    /// False where it doesn't run or failed (logged, and FSR 1 from then on): the caller then
+    /// upscales the picture itself.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_pack_fsr(
+        &mut self,
+        uploads: &mut super::upload::Uploads,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &wgpu::TextureView,
+        picture: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) -> bool {
+        let render = [picture.texture().width(), picture.texture().height()];
+        let ready = self.pack_fsr
+            && self
+                .fsr
+                .as_ref()
+                .is_some_and(|f| f.pack && f.render == render && f.output == self.pack_output);
+        if !ready || self.fsr_motion.is_none() {
+            return false;
+        }
+        let (Some(path), Some(motion)) = (&self.fsr, &self.fsr_motion) else {
+            return false;
+        };
+        motion.record(
+            uploads,
+            encoder,
+            self.taa_this_frame.reproject,
+            render,
+            self.motion.as_ref().unwrap_or(&self.no_motion),
+            &path.motion,
+        );
+        let now = std::time::Instant::now();
+        let delta = self
+            .fsr_last
+            .replace(Some(now))
+            .map_or(16.7, |last| (now - last).as_secs_f32() * 1000.0);
+        let [near, far, fov_y] = self.camera_planes;
+        let j = self.taa_this_frame.jitter;
+        let jitter = [
+            j[0] * render[0] as f32 * 0.5,
+            -j[1] * render[1] as f32 * 0.5,
+        ];
+        let result = path.upscaler.dispatch(
+            encoder,
+            picture,
+            depth,
+            &path.motion,
+            &path.picture,
+            jitter,
+            render,
+            delta,
+            j[2] > 0.5 || path.fresh.replace(false),
+            self.sharpness,
+            near,
+            far,
+            fov_y,
+        );
+        if let Err(error) = result {
+            log::warn!(
+                "Horizon renderer: AMD FSR 3.1 failed on a shader pack ({error}); FSR 1 instead"
+            );
+            self.fsr_failed.set(true);
+            return false;
+        }
+        self.draw_onto(encoder, screen, &path.show, &self.copy, timing);
+        true
+    }
+
+    /// The Upscaler setting: which temporal upscaler rebuilds the world while TAA is on
+    /// (`HORIZON_UPSCALER` overrides it).
+    pub fn set_upscaler(&mut self, kind: UpscalerKind) {
+        let kind = upscaler_override().unwrap_or(kind);
+        if kind != self.upscaler {
+            // TAA's history stood still while FSR ran (and the other way round).
+            self.taa_previous = None;
+            self.upscaler = kind;
+        }
+    }
+
+    /// Whether FSR 3.1 rebuilds the world this frame in TAA's place: picked, available, TAA on
+    /// without a native pack holding its upscaling, and the frame SDR. FSR's LDR input is the
+    /// picture's 0..1; an HDR float frame keeps TAA.
+    fn fsr_active(&self) -> bool {
+        self.upscaler == UpscalerKind::Fsr
+            && self.fsr_motion.is_some()
+            && !self.fsr_failed.get()
+            && self.taa_on
+            && !self.upscale_held
+            && self.format != wgpu::TextureFormat::Rgba16Float
+    }
+
+    /// Makes FSR for this frame's sizes where it runs, and drops it where it doesn't.
+    fn fit_fsr(&mut self, device: &wgpu::Device) {
+        let pack = self.pack_fsr;
+        let sizes = if pack {
+            self.target.as_ref().map(|t| (t.size, self.pack_output))
+        } else {
+            self.target
+                .as_ref()
+                .and_then(|t| Some((t.size, t.taa.as_ref()?.size)))
+                .filter(|_| self.fsr_active())
+        };
+        let Some((render, output)) = sizes else {
+            self.fsr = None;
+            return;
+        };
+        if self
+            .fsr
+            .as_ref()
+            .is_some_and(|f| f.render == render && f.output == output && f.pack == pack)
+        {
+            return;
+        }
+        if pack {
+            self.fit_pack_depth(device, render);
+        }
+        // The old context's textures go first, as the world's own target's do.
+        self.fsr = None;
+        let made = fsr::FsrUpscaler::new(device, render, output, FSR_OUTPUT_FORMAT);
+        let upscaler = match made {
+            Ok(upscaler) => upscaler,
+            Err(error) => {
+                log::warn!("Horizon renderer: AMD FSR 3.1 is unavailable ({error}); TAA instead");
+                self.fsr_failed.set(true);
+                return;
+            }
+        };
+        let (Some(target), Some(motion)) = (&self.target, &self.fsr_motion) else {
+            return;
+        };
+        // A pack's motion reads its own depth, turned into the engine's.
+        let depth = match &self.pack_depth {
+            Some(d) if pack => &d.view,
+            _ => &target.depth,
+        };
+        let picture = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("FSR 3.1 output"),
+                size: wgpu::Extent3d {
+                    width: output[0],
+                    height: output[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FSR_OUTPUT_FORMAT,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        self.fsr = Some(FsrPath {
+            render,
+            output,
+            motion: motion.texture(device, render, depth),
+            show: self.bind(device, &picture),
+            picture,
+            upscaler,
+            fresh: Cell::new(true),
+            pack,
+        });
+    }
+
+    /// FSR 3.1 rebuilds this frame onto `screen`, from `frame`; false where it doesn't run, or
+    /// failed (logged, and TAA from then on).
+    fn finish_fsr(
+        &self,
+        uploads: &mut super::upload::Uploads,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &wgpu::TextureView,
+        frame: &UpscaleFrame<'_>,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) -> bool {
+        let (Some(path), Some(motion)) = (&self.fsr, &self.fsr_motion) else {
+            return false;
+        };
+        if !self.fsr_active()
+            || path.pack
+            || path.render != frame.render_size
+            || path.output != frame.output_size
+        {
+            return false;
+        }
+        motion.record(
+            uploads,
+            encoder,
+            frame.reproject,
+            frame.render_size,
+            frame.motion,
+            &path.motion,
+        );
+        let now = std::time::Instant::now();
+        let delta = self
+            .fsr_last
+            .replace(Some(now))
+            .map_or(16.7, |last| (now - last).as_secs_f32() * 1000.0);
+        let [near, far, fov_y] = self.camera_planes;
+        let result = path.upscaler.dispatch(
+            encoder,
+            frame.color,
+            frame.depth,
+            &path.motion,
+            &path.picture,
+            frame.jitter_pixels,
+            frame.render_size,
+            delta,
+            frame.reset || path.fresh.replace(false),
+            self.sharpness,
+            near,
+            far,
+            fov_y,
+        );
+        if let Err(error) = result {
+            log::warn!("Horizon renderer: AMD FSR 3.1 failed ({error}); TAA instead");
+            self.fsr_failed.set(true);
+            return false;
+        }
+        // FSR sharpened the picture itself (RCAS, at Upscaling Sharpness): a plain copy.
+        self.draw_onto(encoder, screen, &path.show, &self.copy, timing);
+        true
     }
 
     // History stores baked light, so a change must reject it before jitter records the next frame.
@@ -396,6 +997,8 @@ impl Post {
     /// TAA's next frame starts without history: what it kept was drawn by another pipeline.
     pub(super) fn forget_history(&mut self) {
         self.taa_previous = None;
+        // FSR 3.1 under a pack starts over too: its next frame has no reprojection.
+        self.pack_previous = None;
     }
 
     /// An export starts a new sequence, including its Halton phase and history slot.
@@ -419,6 +1022,12 @@ impl Post {
     /// Whether TAA is supported on this GPU/backend.
     pub fn supports_taa(&self) -> bool {
         self.taa_resources.is_some()
+    }
+
+    /// Whether TAA runs this frame (`jitter`): the world is jittered, its history
+    /// kept, and what moves on its own tracked for the reprojection.
+    pub fn taa_running(&self) -> bool {
+        self.taa_on
     }
 
     /// The world's rendered size and the size it is shown at (TAA's history), smaller by the
@@ -473,6 +1082,16 @@ impl Post {
         view_proj: Mat4,
         camera: DVec3,
     ) -> Mat4 {
+        // A pack's picture goes from its render size to the window (FSR 1's way too),
+        // whatever of that is Resolution Scale's and what the Upscaling ratio's.
+        if self.pack_fsr_wanted() && !pack {
+            let (size, _) = self.sizes(window, true);
+            if size != window && size[0] <= window[0] && size[1] <= window[1] {
+                return self.pack_jitter(size, window, view_proj, camera);
+            }
+        }
+        self.pack_fsr = false;
+        self.pack_previous = None;
         self.taa_on = on && self.taa && self.taa_resources.is_some();
         self.jitter_on = self.taa_on || pack;
         if !self.jitter_on {
@@ -480,19 +1099,37 @@ impl Post {
             return Mat4::IDENTITY;
         }
         self.taa_frame = self.taa_frame.wrapping_add(1);
-        let (size, _) = self.sizes(window, false);
-        // Halton (2, 3) over 8 frames per output pixel (FSR's count), in rendered
-        // pixels around the centre.
-        let upscale = if self.taa_on { self.taa_upscale() } else { 1.0 };
-        let phases = (8.0 * upscale * upscale).ceil() as u32;
-        let i = self.taa_frame % phases + 1;
-        let offset = Vec2::new(halton(i, 2), halton(i, 3)) - 0.5;
+        let (size, output) = self.sizes(window, false);
+        self.camera_planes = camera_planes(view_proj);
+        let offset = if self.fsr_active() {
+            // FSR's own sequence, which its upscaler expects: in rendered pixels, y up as
+            // the projection's (`jitter_pixels` turns it back).
+            let phases =
+                ffx_fsr3_upscaler_get_jitter_phase_count(size[0] as i32, output[0] as i32).max(1);
+            let i = (self.taa_frame % phases as u32) as i32;
+            let (x, y) = ffx_fsr3_upscaler_get_jitter_offset(i, phases).unwrap_or((0.0, 0.0));
+            Vec2::new(x, -y)
+        } else {
+            // Halton (2, 3) over 8 frames per output pixel (FSR's count), in rendered
+            // pixels around the centre.
+            let upscale = if self.taa_on { self.taa_upscale() } else { 1.0 };
+            let phases = (8.0 * upscale * upscale).ceil() as u32;
+            let i = self.taa_frame % phases + 1;
+            Vec2::new(halton(i, 2), halton(i, 3)) - 0.5
+        };
         let jitter = offset * 2.0 / Vec2::new(size[0] as f32, size[1] as f32);
+        let sizes = [
+            size[0] as f32,
+            size[1] as f32,
+            output[0] as f32,
+            output[1] as f32,
+        ];
         if !self.taa_on {
             self.taa_previous = None;
             self.taa_this_frame = TaaUniform {
                 reproject: Mat4::IDENTITY.to_cols_array_2d(),
                 jitter: [jitter.x, jitter.y, 1.0, 0.0],
+                sizes,
             };
             return Mat4::from_translation(jitter.extend(0.0));
         }
@@ -508,6 +1145,7 @@ impl Post {
         self.taa_this_frame = TaaUniform {
             reproject: reproject.as_mat4().to_cols_array_2d(),
             jitter: [jitter.x, jitter.y, reset, 0.0],
+            sizes,
         };
         Mat4::from_translation(jitter.extend(0.0))
     }
@@ -613,6 +1251,7 @@ impl Post {
                 return None;
             }
         }
+        self.fit_fsr(device);
         self.target
             .as_ref()
             .map(|t| (t.color.clone(), t.depth.clone()))
@@ -665,10 +1304,30 @@ impl Post {
                     make_tex("TAA history", output, HISTORY_FORMAT, sampled)
                         .create_view(&Default::default())
                 });
-                let resolve = [0, 1].map(|i| {
+                // This frame's picture, rebuilt at the output size.
+                let upsampled = make_tex("TAA upsampled", output, HISTORY_FORMAT, sampled)
+                    .create_view(&Default::default());
+                // The upsample's bindings: the world and the uniform.
+                let upsample = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Horizon TAA upsample"),
+                    layout: &res.upsample_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&color),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: res.uniform.as_entire_binding(),
+                        },
+                    ],
+                });
+                // The accumulation's bindings, one per history slot: each reads the
+                // other slot's history.
+                let accumulate = [0, 1].map(|i| {
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("Horizon TAA"),
-                        layout: &res.layout,
+                        layout: &res.accumulate_layout,
                         entries: &[
                             wgpu::BindGroupEntry {
                                 binding: 0,
@@ -690,6 +1349,10 @@ impl Post {
                                 binding: 4,
                                 resource: res.uniform.as_entire_binding(),
                             },
+                            wgpu::BindGroupEntry {
+                                binding: 6,
+                                resource: wgpu::BindingResource::TextureView(&upsampled),
+                            },
                         ],
                     })
                 });
@@ -697,7 +1360,9 @@ impl Post {
                 Some(History {
                     size: output,
                     history,
-                    resolve,
+                    upsampled,
+                    upsample,
+                    accumulate,
                     show,
                 })
             });
@@ -712,11 +1377,17 @@ impl Post {
         }
     }
 
-    /// The Upscaling Sharpness setting, 0..=1: rebuilds the sharpen pipeline when it changed.
+    /// The Upscaling Sharpness setting, 0..=1 (`set_sharpness`).
+    pub fn sharpness(&self) -> f32 {
+        self.sharpness
+    }
+
+    /// The Upscaling Sharpness setting, 0..=1: rebuilds the sharpening pipeline
+    /// when it changed.
     pub fn set_sharpness(&mut self, device: &wgpu::Device, sharpness: f32) {
         let sharpness = sharpness.clamp(0.0, 1.0);
         if sharpness != self.sharpness {
-            self.sharpen = sharpen_pipeline(
+            self.rcas = rcas_pipeline(
                 device,
                 &self.shader,
                 &self.pipeline_layout,
@@ -725,6 +1396,22 @@ impl Post {
             );
             self.sharpness = sharpness;
         }
+    }
+
+    /// The motion of what moves on its own this frame, for TAA's reprojection:
+    /// the texture at the render size (`motion.wgsl`). Without one, the pixels
+    /// keep to the camera's motion.
+    pub fn set_motion(&mut self, device: &wgpu::Device, motion: Option<&wgpu::TextureView>) {
+        self.motion = motion.map(|view| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Horizon TAA motion"),
+                layout: &self.motion_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                }],
+            })
+        });
     }
 
     /// A target in the world's format for `finish` or the sharpening to draw onto, where
@@ -813,9 +1500,14 @@ impl Post {
             self.finish_with(encoder, screen, &target.group, timing.as_deref_mut());
             return;
         };
+        if self.finish_fsr(uploads, encoder, screen, &frame, timing.as_deref_mut()) {
+            return;
+        }
         let shown = res.resolve(uploads, encoder, &frame, taa, timing.as_deref_mut());
+        // The picture TAA rebuilt is softer than the world it came from: RCAS
+        // gives its edges their crispness back.
         let pipeline = if self.taa_upscale() > 1.0 {
-            &self.sharpen
+            &self.rcas
         } else {
             &self.copy
         };
@@ -843,7 +1535,7 @@ impl Post {
         let Some(sharpened) = sharpened else {
             return Some(taa.history[(frame.index % 2) as usize].clone());
         };
-        self.draw_onto(encoder, &sharpened, shown, &self.sharpen, timing);
+        self.draw_onto(encoder, &sharpened, shown, &self.rcas, timing);
         Some(sharpened)
     }
 
@@ -872,6 +1564,7 @@ impl Post {
         let frame = UpscaleFrame {
             color: &target.color,
             depth: &target.depth,
+            motion: self.motion.as_ref().unwrap_or(&self.no_motion),
             render_size: target.size,
             output_size: taa.size,
             jitter_clip: [self.taa_this_frame.jitter[0], self.taa_this_frame.jitter[1]],
@@ -929,17 +1622,24 @@ impl Post {
     }
 }
 
-/// `fs_sharpen` at `sharpness` (its override), drawing onto `format`.
-fn sharpen_pipeline(
+/// `fs_rcas` at `sharpness` (its override), drawing onto `format`. The peak: the
+/// top of the range the sharpening keeps to, the white of an SDR picture and
+/// twice it for HDR's.
+fn rcas_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     sharpness: f32,
 ) -> wgpu::RenderPipeline {
-    let constants = [("sharpness", f64::from(sharpness))];
+    let peak = if format == wgpu::TextureFormat::Rgba16Float {
+        2.0
+    } else {
+        1.0
+    };
+    let constants = [("sharpness", f64::from(sharpness)), ("rcas_peak", peak)];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Horizon sharpen"),
+        label: Some("Horizon RCAS"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -952,7 +1652,7 @@ fn sharpen_pipeline(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_sharpen"),
+            entry_point: Some("fs_rcas"),
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: &constants,
                 ..Default::default()
@@ -979,6 +1679,27 @@ pub(super) fn reprojection(
     previous * DMat4::from_translation(camera - previous_camera) * current.inverse()
 }
 
+/// The distances to the near and far planes and the vertical field of view (radians) of a
+/// camera-relative `view_proj`, as FSR wants them: points on the view's centre line and top and
+/// bottom edges, unprojected. A far plane at infinity reads as a very distant one.
+fn camera_planes(view_proj: Mat4) -> [f32; 3] {
+    let inverse = view_proj.inverse();
+    let point = |x: f32, y: f32, z: f32| {
+        let p = inverse * Vec4::new(x, y, z, 1.0);
+        p.truncate() / p.w
+    };
+    // Reversed depth: 1 is the near plane, 0 the far one.
+    let near = point(0.0, 0.0, 1.0).length();
+    let far = point(0.0, 0.0, 0.0).length();
+    let far = if far.is_finite() && far > near {
+        far
+    } else {
+        1.0e6
+    };
+    let fov = point(0.0, 1.0, 1.0).angle_between(point(0.0, -1.0, 1.0));
+    [near, far, if fov.is_finite() { fov } else { 1.0 }]
+}
+
 /// The radical inverse of `i` in `base`: a low-discrepancy sequence in 0..1.
 /// The world's size and the output's for `window` at resolution scale `scale`, the world
 /// drawn smaller by TAA's `upscale` (1 without it).
@@ -1003,6 +1724,19 @@ fn halton(mut i: u32, base: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The post's shader (RCAS, the upsample and the accumulation) parses and
+    /// validates as naga sees it.
+    #[test]
+    fn shader_validates() {
+        let module = naga::front::wgsl::parse_str(include_str!("../world_post.wgsl")).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
 
     #[test]
     fn reprojection_finds_where_a_block_was_last_frame() {
@@ -1326,5 +2060,190 @@ mod tests {
         assert!(post.will_replace_target(window, false, false));
         assert!(post.prepare(&device, window, false, false).is_none());
         assert!(!post.will_replace_target(window, false, false));
+    }
+
+    /// With the Upscaler on FSR, a frame without a pack goes through AMD FSR 3.1: its jitter
+    /// is FSR's sequence, and the picture reaches the screen from FSR's output. A device
+    /// without FSR's features keeps TAA.
+    #[test]
+    fn the_fsr_upscaler_rebuilds_the_world_with_its_own_jitter() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let instance = crate::gfx::test_gpu::instance();
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&Default::default())).ok()
+        else {
+            return;
+        };
+        let features = sp_fidelity_wgpu::features_for(adapter.features()).unwrap_or_default();
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
+                required_limits: adapter.limits(),
+                ..Default::default()
+            }))
+        else {
+            return;
+        };
+        let mut post = Post::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        if !post.supports_taa() {
+            return;
+        }
+        post.taa = true;
+        post.upscale = 2.0;
+        post.set_upscaler(UpscalerKind::Fsr);
+        if post.fsr_motion.is_none() {
+            eprintln!("FSR upscaler skipped: the device lacks FSR's features");
+            return;
+        }
+        let window = [128, 72];
+        let projection = Mat4::perspective_rh(1.2, 16.0 / 9.0, 1024.0, 0.05);
+        let screen = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("FSR test screen"),
+            size: wgpu::Extent3d {
+                width: window[0],
+                height: window[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let screen = screen.create_view(&Default::default());
+        let phases = ffx_fsr3_upscaler_get_jitter_phase_count(64, 128);
+        for frame in 0..3 {
+            let jitter = post.jitter(window, true, false, projection, DVec3::ZERO);
+            let (x, y) = ffx_fsr3_upscaler_get_jitter_offset(
+                (post.taa_frame % phases as u32) as i32,
+                phases,
+            )
+            .unwrap();
+            assert_ne!(jitter, Mat4::IDENTITY);
+            let _ = post.prepare(&device, window, false, false);
+            // In pixels of the world's target, made by `prepare`.
+            let [px, py] = post.jitter_pixels();
+            assert!(
+                (px - x).abs() < 1e-4 && (py - y).abs() < 1e-4,
+                "frame {frame}: ({px}, {py}) for FSR's ({x}, {y})"
+            );
+            assert!(
+                post.fsr.is_some(),
+                "frame {frame}: FSR made for the frame's sizes"
+            );
+            let mut uploads = super::super::upload::Uploads::new(&device);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            post.finish(&mut uploads, &mut encoder, &screen, None);
+            uploads.finish(&encoder);
+            queue.submit([encoder.finish()]);
+            assert!(!post.fsr_failed.get(), "frame {frame}: FSR ran");
+        }
+        // The planes FSR gets are the projection's.
+        let [near, far, fov] = post.camera_planes;
+        assert!((near - 0.05).abs() < 1e-3, "near {near}");
+        assert!((far - 1024.0).abs() / 1024.0 < 1e-2, "far {far}");
+        assert!((fov - 1.2).abs() < 1e-3, "fov {fov}");
+    }
+
+    /// Under a `shaders/` pack drawing smaller than the window, with the Upscaler on FSR,
+    /// FSR 3.1 rebuilds the pack's picture onto the window from the pack's own depth: the
+    /// projection takes FSR's jitter, and every frame goes through without failing.
+    #[test]
+    fn fsr_rebuilds_a_shaders_pack_s_picture_from_its_depth() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let instance = crate::gfx::test_gpu::instance();
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&Default::default())).ok()
+        else {
+            return;
+        };
+        let features = sp_fidelity_wgpu::features_for(adapter.features()).unwrap_or_default();
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
+                required_limits: adapter.limits(),
+                ..Default::default()
+            }))
+        else {
+            return;
+        };
+        let mut post = Post::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        post.upscale = 2.0;
+        post.set_upscaler(UpscalerKind::Fsr);
+        if post.fsr_motion.is_none() {
+            eprintln!("pack FSR skipped: the device lacks FSR's features");
+            return;
+        }
+        post.set_pack_frame(true);
+        let window = [128, 72];
+        let render = [64, 36];
+        let texture = |size: [u32; 2], format, usage| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("pack FSR test"),
+                    size: wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let picture = texture(
+            render,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let pack_depth = texture(
+            render,
+            wgpu::TextureFormat::Depth32Float,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let screen = texture(
+            window,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let projection = Mat4::perspective_rh(1.2, 16.0 / 9.0, 1024.0, 0.05);
+        for frame in 0..3 {
+            let jitter = post.jitter(window, false, false, projection, DVec3::ZERO);
+            assert!(post.pack_fsr_running(), "frame {frame}");
+            assert_ne!(jitter, Mat4::IDENTITY, "frame {frame}");
+            assert_eq!(post.pack_jitter_clip(), post.jitter_clip());
+            let _ = post.prepare(&device, window, true, true);
+            assert_eq!(post.size(), Some(render));
+            assert!(post.fsr.as_ref().is_some_and(|f| f.pack), "frame {frame}");
+            let mut uploads = super::super::upload::Uploads::new(&device);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            assert!(
+                {
+                    let depth = post.convert_pack_depth(&device, &mut encoder, &pack_depth, true);
+                    post.finish_pack_fsr(
+                        &mut uploads,
+                        &mut encoder,
+                        &screen,
+                        &picture,
+                        &depth,
+                        None,
+                    )
+                },
+                "frame {frame}: FSR rebuilt the pack's picture"
+            );
+            uploads.finish(&encoder);
+            queue.submit([encoder.finish()]);
+        }
+        // A pack at the window's size keeps its own picture: no FSR, no jitter.
+        post.upscale = 1.0;
+        assert_eq!(
+            post.jitter(window, false, false, projection, DVec3::ZERO),
+            Mat4::IDENTITY
+        );
+        assert!(!post.pack_fsr_running());
+        assert_eq!(post.pack_jitter_clip(), [0.0; 2]);
     }
 }

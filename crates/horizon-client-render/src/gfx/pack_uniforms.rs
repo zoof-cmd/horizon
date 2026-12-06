@@ -445,6 +445,10 @@ pub struct FrameUniforms {
     pub shadow: Shadow,
     /// The pack's smoothing half-lives in ticks (`horizon_shaders::HALF_LIVES`).
     pub half_lives: [Option<f32>; 4],
+    /// The sub-pixel jitter in clip space FSR 3.1 asks of the projection
+    /// (`PackPost::set_jitter`), zero without it: `gbufferProjection` and what derives from
+    /// it take it, as a GL game's TAA jitters the projection matrix itself.
+    pub jitter: [f32; 2],
 }
 
 impl Default for FrameUniforms {
@@ -463,6 +467,7 @@ impl Default for FrameUniforms {
             center_depth: None,
             shadow: Shadow::default(),
             half_lives: [None; 4],
+            jitter: [0.0; 2],
         }
     }
 }
@@ -688,6 +693,16 @@ pub fn shadow_culling_at(light: Vec3, camera: DVec3, shadow: &Shadow) -> Mat4 {
     depth * gl * view
 }
 
+/// `projection` and its inverse moved by `jitter` in clip space; unchanged, to the bit,
+/// without one.
+fn jittered(projection: Mat4, inverse: Mat4, jitter: [f32; 2]) -> (Mat4, Mat4) {
+    if jitter == [0.0; 2] {
+        return (projection, inverse);
+    }
+    let moved = Mat4::from_translation(Vec3::new(jitter[0], jitter[1], 0.0)) * projection;
+    (moved, moved.inverse())
+}
+
 /// How far toward the light a `shadowMapFov` projection starts, in blocks.
 const SHADOW_EYE: f32 = 100.0;
 
@@ -844,6 +859,8 @@ impl FrameUniforms {
         };
         let (projection, projection_inverse) =
             pack_projection(frame.fov_degrees, aspect, frame.depth_far);
+        let (projection, projection_inverse) =
+            jittered(projection, projection_inverse, self.jitter);
         let camera = frame.camera.as_vec3();
         let first_frame = self.previous.is_none();
         let (previous_exact, previous_view, previous_projection) =
@@ -1217,6 +1234,28 @@ pub fn index_in(name: &str, geometry: bool) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FSR 3.1's jitter moves what the projection draws by the offset in clip space, and its
+    /// inverse undoes it; without one, the projection is left to the bit.
+    #[test]
+    fn the_jitter_moves_gbuffer_projection_in_clip_space() {
+        let (projection, inverse) = pack_projection(70.0, 16.0 / 9.0, 256.0);
+        assert_eq!(
+            jittered(projection, inverse, [0.0; 2]),
+            (projection, inverse)
+        );
+        let jitter = [0.01, -0.02];
+        let (moved, moved_inverse) = jittered(projection, inverse, jitter);
+        let point = Vec3::new(1.5, -0.5, -8.0);
+        let (a, b) = (
+            projection.project_point3(point),
+            moved.project_point3(point),
+        );
+        assert!((b.x - a.x - jitter[0]).abs() < 1e-5, "{a} {b}");
+        assert!((b.y - a.y - jitter[1]).abs() < 1e-5, "{a} {b}");
+        assert!((b.z - a.z).abs() < 1e-6);
+        assert!(moved_inverse.project_point3(b).distance(point) < 1e-3);
+    }
 
     #[test]
     fn values_follow_the_declared_type() {
@@ -2778,6 +2817,8 @@ pub(super) mod initial_history_tests {
             first_person: true,
             shadow_scene_revision: (0, 0),
             shadow_cache: false,
+            shadow_quality: 1.0,
+            max_shadow_distance: 32,
             water_plane: None,
             weather: &[],
             weather_time: crate::weather::Time::new(0, 0.0),

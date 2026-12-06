@@ -536,8 +536,69 @@ impl Upscaling {
     }
 }
 
+/// What rebuilds the world while TAA is on (`upscaler`): Horizon's own TAA, or AMD FidelityFX
+/// Super Resolution 3.1's upscaler, which falls back to TAA where the GPU can't run it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TemporalUpscaler {
+    #[default]
+    Taa,
+    Fsr,
+}
+impl TemporalUpscaler {
+    pub const ALL: [TemporalUpscaler; 2] = [TemporalUpscaler::Taa, TemporalUpscaler::Fsr];
+    pub fn name(self) -> &'static str {
+        match self {
+            TemporalUpscaler::Taa => "taa",
+            TemporalUpscaler::Fsr => "fsr",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            TemporalUpscaler::Taa => "TAA",
+            TemporalUpscaler::Fsr => "AMD FSR 3.1",
+        }
+    }
+    fn parse(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|u| u.name() == s)
+            .unwrap_or_default()
+    }
+}
+
 /// The Screenshot Quality choices, times the game's resolution.
 pub const SCREENSHOT_QUALITIES: [u32; 4] = [1, 2, 4, 8];
+
+/// The Shadow Quality choices, times the pack's shadow map resolution.
+pub const SHADOW_QUALITIES: [f32; 6] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0];
+
+/// The nearest Shadow Quality to `value`, with ties going to the smaller choice so a
+/// hand-edited file always lands on one of them. A value that is not a number falls back to
+/// 1.0, the pack's own scale.
+fn snap_shadow_quality(value: f32) -> f32 {
+    if !value.is_finite() {
+        return 1.0;
+    }
+    let mut best = SHADOW_QUALITIES[0];
+    for choice in SHADOW_QUALITIES {
+        if (value - choice).abs() < (value - best).abs() {
+            best = choice;
+        }
+    }
+    best
+}
+
+/// The nearest allowed Max Shadow Distance to `value`, with ties going to the larger so 6
+/// chunks lands on 8. The result stays within 4..=32 in steps of 4, and a value that is not a
+/// number falls back to 32, the vanilla distance.
+fn snap_max_shadow_distance(value: f32) -> u32 {
+    if !value.is_finite() {
+        return 32;
+    }
+    let steps = (value / 4.0).round().clamp(1.0, 8.0);
+    steps as u32 * 4
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum HdrMode {
     #[default]
@@ -914,6 +975,8 @@ pub struct Graphics {
     pub msaa4x: bool,
     /// TAA upscaling; anything but `Native` comes with `taa` on.
     pub upscaling: Upscaling,
+    /// `upscaler`: TAA or AMD FSR 3.1 rebuilds the world while TAA is on.
+    pub upscaler: TemporalUpscaler,
     /// How much the upscaled picture is sharpened, 0..=100 (percent of the most).
     pub upscaling_sharpness: u32,
     /// F2 screenshots at this many times the game's resolution: 1, 2, 4 or 8.
@@ -960,6 +1023,14 @@ pub struct Graphics {
     /// pack uniforms still match. Off by default: vanilla loaders redraw every frame
     /// (or every `shadowInterval`), and a hit with a stale key shows old shadows.
     pub shadow_cache: bool,
+    /// `shadowQuality`: multiplier on the shader pack's shadow map resolution
+    /// (`shadowMapResolution`); one of [`SHADOW_QUALITIES`], default 1.0. As OptiFine's
+    /// Shadow Quality; also fed to packs as `MC_SHADOW_QUALITY`.
+    pub shadow_quality: f32,
+    /// `maxShadowDistance`: cap in chunks on how far terrain is drawn into the shadow map
+    /// (Iris's Max Shadow Distance); 4..=32 step 4, default 32. Does not change the shadow
+    /// projection the pack sees.
+    pub max_shadow_distance: u32,
     /// Whether hardware ray tracing (`EXPERIMENTAL_RAY_QUERY` and `RayScene`) follows the pack
     /// (`auto`), is always requested (`on`), or stays disabled (`off`).
     pub ray_tracing: RayTracingMode,
@@ -1025,6 +1096,7 @@ impl Default for Graphics {
             taa: false,
             msaa4x: false,
             upscaling: Upscaling::Native,
+            upscaler: TemporalUpscaler::Taa,
             upscaling_sharpness: 85,
             screenshot_quality: 1,
             frame_generation: FrameGeneration::Off,
@@ -1039,6 +1111,8 @@ impl Default for Graphics {
             safe_start: None,
             battery: false,
             shadow_cache: false,
+            shadow_quality: 1.0,
+            max_shadow_distance: 32,
             ray_tracing: RayTracingMode::Auto,
             api: GraphicsApi::Auto,
             watchdog_api: None,
@@ -1200,6 +1274,7 @@ impl Graphics {
                 "taa" => g.taa = flag(g.taa),
                 "msaa4x" => g.msaa4x = flag(g.msaa4x),
                 "upscaling" => g.upscaling = Upscaling::parse(value),
+                "upscaler" => g.upscaler = TemporalUpscaler::parse(value),
                 "upscalingSharpness" => {
                     g.upscaling_sharpness = number(g.upscaling_sharpness).min(100)
                 }
@@ -1227,6 +1302,16 @@ impl Graphics {
                 "safeStart" => g.safe_start = Some(value.to_owned()),
                 "batteryMode" => g.battery = flag(g.battery),
                 "shadowCache" => g.shadow_cache = flag(g.shadow_cache),
+                "shadowQuality" => {
+                    g.shadow_quality =
+                        snap_shadow_quality(value.parse::<f32>().unwrap_or(g.shadow_quality))
+                }
+                // Chunks, snapped to the 4-chunk step and clamped to 4..=32.
+                "maxShadowDistance" => {
+                    g.max_shadow_distance = snap_max_shadow_distance(
+                        value.parse::<f32>().unwrap_or(g.max_shadow_distance as f32),
+                    )
+                }
                 "rayTracing" => g.ray_tracing = RayTracingMode::parse(value),
                 "batchTranslucent" => g.translucent_batching = flag(g.translucent_batching),
                 "graphicsApi" => g.api = GraphicsApi::from_name(value).unwrap_or_default(),
@@ -1265,7 +1350,7 @@ impl Graphics {
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
+            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscaler:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nshadowQuality:{}\nmaxShadowDistance:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
             self.preset.name(),
             self.lod_distance,
             self.far_detail.name(),
@@ -1308,6 +1393,7 @@ impl Graphics {
             bool_text(self.fxaa),
             bool_text(self.taa),
             self.upscaling.name(),
+            self.upscaler.name(),
             self.upscaling_sharpness,
             self.screenshot_quality,
             self.frame_generation.name(),
@@ -1320,6 +1406,8 @@ impl Graphics {
             self.hdr_look.name(),
             bool_text(self.battery),
             bool_text(self.shadow_cache),
+            self.shadow_quality,
+            self.max_shadow_distance,
             self.ray_tracing.name(),
             self.api.name(),
             self.shader_pack,
@@ -1711,6 +1799,7 @@ mod tests {
             taa: true,
             msaa4x: false,
             upscaling: Upscaling::Balanced,
+            upscaler: TemporalUpscaler::Fsr,
             upscaling_sharpness: 40,
             screenshot_quality: 4,
             frame_generation: FrameGeneration::Fsr31,
@@ -1727,6 +1816,8 @@ mod tests {
             safe_start: Some("Dx12 10de:25a9 NVIDIA GeForce RTX 2050; ; 32.0.16.2124".into()),
             battery: true,
             shadow_cache: true,
+            shadow_quality: 1.5,
+            max_shadow_distance: 24,
             ray_tracing: RayTracingMode::On,
             api: GraphicsApi::Dx12,
             watchdog_api: Some(GraphicsApi::OpenGl),
@@ -1881,6 +1972,35 @@ mod tests {
                 "workers:abc\nsky:maybe\ncullLeaves:true\nentityCulling:maybe\nleafCulling:maybe\n"
             ),
             Graphics::default()
+        );
+    }
+
+    #[test]
+    fn shadow_quality_and_distance_snap_to_their_choices() {
+        // Quality snaps to the nearest choice, with ties going to the smaller one.
+        for (value, snapped) in [("1.1", 1.0), ("1.25", 1.0), ("1.26", 1.5), ("2.0", 2.0)] {
+            let g = Graphics::parse(&format!("shadowQuality:{value}\n"));
+            assert_eq!(g.shadow_quality, snapped, "{value}");
+            assert_eq!(Graphics::parse(&g.serialize()), g, "{value}");
+        }
+        // Text leaves the default, and so does NaN, which Rust parses as a number.
+        assert_eq!(Graphics::parse("shadowQuality:abc\n").shadow_quality, 1.0);
+        assert_eq!(Graphics::parse("shadowQuality:NaN\n").shadow_quality, 1.0);
+        // Distance snaps to a multiple of 4 from 4 to 32, with ties going to the larger step.
+        for (value, snapped) in [("6", 8), ("0", 4), ("99", 32), ("24", 24)] {
+            let g = Graphics::parse(&format!("maxShadowDistance:{value}\n"));
+            assert_eq!(g.max_shadow_distance, snapped, "{value}");
+            assert_eq!(Graphics::parse(&g.serialize()), g, "{value}");
+        }
+        assert_eq!(
+            Graphics::parse("maxShadowDistance:NaN\n").max_shadow_distance,
+            32
+        );
+        // A file without either key takes the defaults.
+        let defaults = Graphics::parse("");
+        assert_eq!(
+            (defaults.shadow_quality, defaults.max_shadow_distance),
+            (1.0, 32)
         );
     }
 

@@ -9,7 +9,7 @@ use crate::{
     graphics::{
         EntityCullingMode, FarDetail, FrameGeneration, GpuCullingMode, GraphicsApi, HdrLook,
         HdrMode, HdrSetup as Setup, LeafCullingMode, Overlay, Pacing, ParallelTickMode,
-        ParticleCullingMode, PresentMode, Preset, RayTracingMode, Upscaling,
+        ParticleCullingMode, PresentMode, Preset, RayTracingMode, TemporalUpscaler, Upscaling,
     },
     graphics_style::Cost,
     lang,
@@ -57,6 +57,8 @@ fn os_limit() -> Option<&'static str> {
 pub enum Page {
     General,
     Quality,
+    /// Resolution, upscaling and frame generation, with or without a shader pack.
+    Technologies,
     Performance,
     /// Shader packs, either kind (`shader_pack_list`), and what they cost.
     Shaders,
@@ -66,9 +68,10 @@ pub enum Page {
     Benchmark,
 }
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 8] = [
         Page::General,
         Page::Quality,
+        Page::Technologies,
         Page::Performance,
         Page::Shaders,
         Page::Advanced,
@@ -79,6 +82,7 @@ impl Page {
         match self {
             Page::General => "General",
             Page::Quality => "Quality",
+            Page::Technologies => "Technologies",
             Page::Performance => "Performance",
             Page::Shaders => "Shaders",
             Page::Advanced => "Advanced",
@@ -90,7 +94,10 @@ impl Page {
     pub fn about(self) -> &'static str {
         match self {
             Page::General => "How far you see, the window and the HUD.",
-            Page::Quality => "The sky and weather, lighting, textures and the image.",
+            Page::Quality => "The sky and weather, lighting, textures and screenshots.",
+            Page::Technologies => {
+                "Resolution, upscaling (TAA, FSR) and frame generation, with shader packs too."
+            }
             Page::Performance => "Chunk loading, culling and power use.",
             Page::Shaders => "Shader packs, Horizon's and shaders/ folder ones, and their options.",
             Page::Advanced => "How frames reach the screen, and the performance overlay.",
@@ -137,6 +144,8 @@ pub enum H {
     TargetFps,
     Antialiasing,
     Upscaling,
+    /// Which temporal upscaler rebuilds the world: TAA or AMD FSR 3.1 (`Graphics::upscaler`).
+    Upscaler,
     UpscalingSharpness,
     ScreenshotQuality,
     FrameGeneration,
@@ -151,6 +160,10 @@ pub enum H {
     HdrLook,
     BatteryMode,
     ShadowCache,
+    /// OptiFine's Shadow Quality: the pack's shadow map side times 0.25 to 2.
+    ShadowQuality,
+    /// Iris's Max Shadow Distance: how far terrain is drawn into the shadow map, in chunks.
+    MaxShadowDistance,
     /// Hardware ray tracing for packs that declare it (`Graphics::ray_tracing`): Auto, On or Off.
     RayTracing,
     /// Opens the shader pack list (`options_ui::Page::ShaderPacks`).
@@ -396,6 +409,19 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                 ),
                 (
                     "Image",
+                    vec![h(
+                        H::ScreenshotQuality,
+                        None,
+                        "F2 screenshots at this many times the game's resolution. Higher takes longer.",
+                    )],
+                ),
+            ],
+        ),
+        (
+            Page::Technologies,
+            vec![
+                (
+                    "Resolution",
                     vec![
                         h(
                             H::ResolutionScale,
@@ -412,6 +438,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Low,
                             "The frame rate Dynamic Resolution keeps.",
                         ),
+                    ],
+                ),
+                (
+                    "Upscaling",
+                    vec![
                         h(
                             H::Antialiasing,
                             Medium,
@@ -420,24 +451,27 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::Upscaling,
                             High,
-                            "Renders the world smaller and rebuilds it with TAA. Faster, softer.",
+                            "Renders smaller and rebuilds it: TAA or FSR, packs too. Faster, softer.",
+                        ),
+                        h(
+                            H::Upscaler,
+                            Medium,
+                            "TAA or AMD FSR 3.1 rebuilds the world, packs too. FSR: sharper, more GPU.",
                         ),
                         h(
                             H::UpscalingSharpness,
                             Low,
                             "Sharpens the upscaled picture. Higher: crisper edges, more shimmer.",
                         ),
-                        h(
-                            H::ScreenshotQuality,
-                            None,
-                            "F2 screenshots at this many times the game's resolution. Higher takes longer.",
-                        ),
-                        h(
-                            H::FrameGeneration,
-                            Medium,
-                            "Shows a made-up frame between each two real ones: smoother, a little more lag.",
-                        ),
                     ],
+                ),
+                (
+                    "Frame Generation",
+                    vec![h(
+                        H::FrameGeneration,
+                        Medium,
+                        "Shows a made-up frame between each two real ones: smoother, a little more lag.",
+                    )],
                 ),
             ],
         ),
@@ -578,6 +612,16 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         H::ShadowCache,
                         Saves,
                         "Reuses the pack shadow map when sun, view and world match. Off by default.",
+                    ),
+                    h(
+                        H::ShadowQuality,
+                        Saves,
+                        "Shadow map size vs the pack's. Lower: faster, softer shadows. 1x by default.",
+                    ),
+                    h(
+                        H::MaxShadowDistance,
+                        Saves,
+                        "How far terrain casts pack shadows, in chunks. Lower: faster. 32 by default.",
                     ),
                     h(
                         H::RayTracing,
@@ -996,6 +1040,7 @@ impl H {
                 },
             ),
             H::Upscaling => labelled("Upscaling", g.upscaling.label()),
+            H::Upscaler => labelled("Upscaler", g.upscaler.label()),
             H::UpscalingSharpness => {
                 labelled("Upscaling Sharpness", format!("{}%", g.upscaling_sharpness))
             }
@@ -1031,6 +1076,8 @@ impl H {
             ),
             H::BatteryMode => labelled("Battery Mode", on_off(g.battery)),
             H::ShadowCache => labelled("Shadow Cache", on_off(g.shadow_cache)),
+            H::ShadowQuality => labelled("Shadow Quality", format!("{}x", g.shadow_quality)),
+            H::MaxShadowDistance => labelled("Max Shadow Distance", g.max_shadow_distance),
             H::RayTracing => labelled("Ray Tracing", g.ray_tracing.label()),
             // A press across the row, as Calibrate...: the list it opens shows the pick.
             H::ShaderPacks => Text::literal(lang::get("Shader Packs...")),
@@ -1152,6 +1199,7 @@ impl H {
                     g.msaa4x = false;
                 }
             }
+            H::Upscaler => g.upscaler = step(&TemporalUpscaler::ALL, g.upscaler, back),
             H::ScreenshotQuality => {
                 g.screenshot_quality = step(
                     &crate::graphics::SCREENSHOT_QUALITIES,
@@ -1174,6 +1222,13 @@ impl H {
             H::HdrLook => g.hdr_look = step(&HdrLook::ALL, g.hdr_look, back),
             H::BatteryMode => g.battery = !g.battery,
             H::ShadowCache => g.shadow_cache = !g.shadow_cache,
+            H::ShadowQuality => {
+                g.shadow_quality = step(&crate::graphics::SHADOW_QUALITIES, g.shadow_quality, back)
+            }
+            H::MaxShadowDistance => {
+                let all: Vec<u32> = (1..=8).map(|n| n * 4).collect();
+                g.max_shadow_distance = step(&all, g.max_shadow_distance, back)
+            }
             H::RayTracing => g.ray_tracing = step(&RayTracingMode::ALL, g.ray_tracing, back),
             H::GraphicsApi => {
                 g.api = step(GraphicsApi::choices(), g.api, back);
@@ -1399,6 +1454,8 @@ impl Item {
                         | H::FrameGeneration
                         | H::BatteryMode
                         | H::ShadowCache
+                        | H::ShadowQuality
+                        | H::MaxShadowDistance
                         | H::RayTracing
                         | H::GraphicsApi
                         | H::TranslucentBatching
@@ -1445,10 +1502,12 @@ impl Item {
     }
 }
 
-/// Whether a setting is on the screen now: Upscaling only while TAA is, which does it.
+/// Whether a setting is on the screen now: the Upscaler only while TAA is, which picking an
+/// Upscaling ratio turns on. Upscaling itself is always there: under a `shaders/` pack it
+/// sizes the pack's picture whatever the anti-aliasing (FSR 1 or FSR 3.1 rebuild it).
 fn shown(item: Item, s: &Settings) -> bool {
     match item {
-        Item::Horizon(H::Upscaling) => s.horizon.taa,
+        Item::Horizon(H::Upscaler) => s.horizon.taa,
         Item::Extra(crate::extras::Item::Fullbright) => !s.fullbright_held,
         _ => true,
     }
@@ -1815,11 +1874,11 @@ mod tests {
             );
             ui.listed(s, SIZE)
         };
-        // Upscaling shows only with TAA, off by default.
+        // The Upscaler shows only with TAA, off by default.
         let on = |page| -> Vec<(Page, Item)> {
             items()
                 .into_iter()
-                .filter(|(p, i)| *p == page && *i != Item::Horizon(H::Upscaling))
+                .filter(|(p, i)| *p == page && *i != Item::Horizon(H::Upscaler))
                 .collect()
         };
         assert_eq!(settings(&mut ui, &s), on(Page::General));
@@ -1849,8 +1908,14 @@ mod tests {
 
     #[test]
     fn a_720p_window_keeps_the_page_list_the_buttons_and_five_rows() {
-        // 1280x720 at GUI scale 3.
-        let size = (427.0, 240.0);
+        // 1280x720 at GUI scale 3: five rows, and a page list too long for the side, which
+        // the shell collapses into one `‹ Name ›` row (shader_ui's test of that) rather than
+        // run it into Undo.
+        let cols = Columns::of(427.0, 240.0);
+        assert!((cols.bottom - cols.top) / style::ROW >= 5.0);
+        assert!(cols.page_room() < Page::ALL.len());
+        // At GUI scale 2 every page is listed, clear of the buttons.
+        let size = (640.0, 360.0);
         let mut s = Settings::default();
         let mut ui = ui();
         ui.screen.benchmark = Some(
@@ -2398,6 +2463,35 @@ mod tests {
     }
 
     #[test]
+    fn shadow_quality_and_max_shadow_distance_cycle_through_their_choices() {
+        let mut s = Settings::default();
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            Item::Horizon(H::ShadowQuality).cycle(&mut s, false, [854, 480], &NONE);
+            seen.push(s.horizon.shadow_quality);
+        }
+        assert_eq!(seen, [1.5, 2.0, 0.25, 0.5, 0.75, 1.0]);
+        Item::Horizon(H::MaxShadowDistance).cycle(&mut s, false, [854, 480], &NONE);
+        assert_eq!(s.horizon.max_shadow_distance, 4);
+        Item::Horizon(H::MaxShadowDistance).cycle(&mut s, true, [854, 480], &NONE);
+        assert_eq!(s.horizon.max_shadow_distance, 32);
+    }
+
+    #[test]
+    fn the_upscaler_cycles_taa_and_fsr_and_shows_only_with_taa() {
+        let mut s = Settings::default();
+        let item = Item::Horizon(H::Upscaler);
+        assert!(!shown(item, &s));
+        s.horizon.taa = true;
+        assert!(shown(item, &s));
+        item.cycle(&mut s, false, [854, 480], &NONE);
+        assert_eq!(s.horizon.upscaler, TemporalUpscaler::Fsr);
+        assert_eq!(item.label(&s, &NONE).plain(), "Upscaler: AMD FSR 3.1");
+        item.cycle(&mut s, false, [854, 480], &NONE);
+        assert_eq!(s.horizon.upscaler, TemporalUpscaler::Taa);
+    }
+
+    #[test]
     fn screenshot_quality_cycles_1_2_4_8_and_keeps_the_preset() {
         let mut s = Settings::default();
         Item::Horizon(H::Preset).cycle(&mut s, false, [854, 480], &NONE);
@@ -2452,10 +2546,11 @@ mod tests {
         assert_eq!(s.horizon.upscaling, Upscaling::Native);
         assert_eq!(item.label(&s, &NONE).plain(), "Anti-aliasing: Off");
 
-        // The Upscaling row is only on the screen while TAA is on.
-        assert!(!shown(upscaling, &s));
-        s.horizon.taa = true;
+        // The Upscaling row is always on the screen, the Upscaler only while TAA is on.
         assert!(shown(upscaling, &s));
+        assert!(!shown(Item::Horizon(H::Upscaler), &s));
+        s.horizon.taa = true;
+        assert!(shown(Item::Horizon(H::Upscaler), &s));
     }
 
     #[test]

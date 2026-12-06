@@ -286,6 +286,8 @@ fn frame<'a>(
         sky: Default::default(),
         shadow_scene_revision: Default::default(),
         shadow_cache: Default::default(),
+        shadow_quality: 1.0,
+        max_shadow_distance: 32,
         distance: Default::default(),
         detail_distance: 128.0,
         depth_far: 1024.0,
