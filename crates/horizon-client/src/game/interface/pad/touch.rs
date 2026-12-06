@@ -108,7 +108,7 @@ impl Game<'_> {
         }
         let drag = self
             .pad
-            .touch
+            .desk_touch
             .controls
             .update(touch.id, point, started, ended);
         if drag != [0.0; 2] && self.touch_plays() {
