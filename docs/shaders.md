@@ -90,6 +90,11 @@ projects stays as it sets it, so only the far casters are lost; with the pack's 
 distance is `shadowDistance` times it, capped by the setting, and without it the cap applies only where it is
 nearer than `shadowDistance`.
 
+Upscaling and frame generation work with these packs too. A classic pack draws at the Upscaling ratio's share of the window,
+AMD FSR 1 or AMD FSR 3.1 (the Upscaler, on the graphics settings' Technologies page) rebuilds its picture to the window, and
+frame generation interpolates frames from the pack's picture on SDR output. The settings for all three are on that page and
+are described in [graphics.md](graphics.md).
+
 ## Testing a pack frame by frame
 
 A pack that keeps something from frame to frame (kept resources, eased values) draws a little differently in every run,

@@ -877,6 +877,11 @@ pub struct PackPost {
     fsr1: Option<super::fsr1::Fsr1>,
     /// Upscaling Sharpness, 0..=1, for FSR 1's RCAS (`set_upscale_sharpness`).
     upscale_sharpness: f32,
+    /// This frame's smaller picture is left for FSR 3.1 to rebuild (`set_defer_upscale`,
+    /// `deferred`); `upscale_final` takes it to the window where that fails.
+    defer_upscale: bool,
+    /// `final` drew this frame's picture into `final_target` (`deferred`).
+    final_drawn: bool,
     /// Frames in a row given up for want of video memory (`targets.rs`).
     given_up: u32,
     /// What a scaled screenshot's frame made without scopes of its own (`targets.rs`): the
@@ -3685,6 +3690,8 @@ impl PackPost {
             final_target: None,
             fsr1: None,
             upscale_sharpness: 0.85,
+            defer_upscale: false,
+            final_drawn: false,
             given_up: 0,
             unchecked: (0, false),
             screen,
@@ -4802,6 +4809,39 @@ impl PackPost {
         self.cloud_draw = clouds.filter(|c| c.quads > 0);
     }
 
+    /// FSR 3.1's jitter for this frame's projection, in clip space (zero: none).
+    pub fn set_jitter(&mut self, clip: [f32; 2]) {
+        self.uniforms.jitter = clip;
+    }
+
+    /// Whether `run` leaves a picture smaller than the window for FSR 3.1 (`deferred`).
+    pub fn set_defer_upscale(&mut self, defer: bool) {
+        self.defer_upscale = defer;
+    }
+
+    /// The picture `final` drew this frame at the render size, in the screen's rows: what
+    /// FSR 3.1 rebuilds the window's picture from. None where the picture is the window's
+    /// size, or `final` drew none (a compute-only one: colortex0 went to the window).
+    pub fn deferred(&self) -> Option<wgpu::TextureView> {
+        (self.final_drawn)
+            .then(|| Some(self.final_target.as_ref()?.view.clone()))
+            .flatten()
+    }
+
+    /// Whether the pack has a `final` pass, which draws its picture.
+    pub fn has_final(&self) -> bool {
+        self.passes.iter().any(|p| p.group == Group::Final)
+    }
+
+    /// depthtex0 as this frame left it (GL's rows and window depth), for FSR 3.1 and frame
+    /// generation; None where the pack writes none (no geometry of its own, no program reading
+    /// depth): the engine's depth is then the picture's.
+    pub fn depth(&self) -> Option<wgpu::TextureView> {
+        (self.blit_depth)
+            .then(|| Some(self.targets.as_ref()?.depth.clone()))
+            .flatten()
+    }
+
     /// Upscaling Sharpness, 0..=1: how much FSR 1's RCAS sharpens a scaled picture.
     pub fn set_upscale_sharpness(&mut self, sharpness: f32) {
         self.upscale_sharpness = sharpness.clamp(0.0, 1.0);
@@ -5408,7 +5448,6 @@ impl PackPost {
             self.water_mask_dirty = false;
         }
         let final_view = self.final_target.as_ref().map(|t| t.view.clone());
-        let final_filter = self.final_target.as_ref().map(|t| t.filter.clone());
         if let Some((layout, ids, rects)) = &self.block_ids {
             // A page that grew has a new buffer.
             self.page_groups
@@ -5806,6 +5845,7 @@ impl PackPost {
                 .as_ref()
                 .map(|t| &t[main(m, i) ^ usize::from(alt)])
         };
+        self.final_drawn = shown && self.final_target.is_some();
         // Without `final`, colortex0 holds floats (`new` refuses an integer one).
         if !shown {
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -5832,7 +5872,32 @@ impl PackPost {
             rp.set_pipeline(&self.copy.0);
             rp.set_bind_group(0, &group, &[]);
             rp.draw(0..3, 0..1);
-        } else if let Some(picture) = &final_filter
+        } else if self.final_target.is_some() && !self.defer_upscale {
+            self.upscale_final(device, queue, encoder, screen, size, window);
+        }
+        true
+    }
+
+    /// `final`'s picture at the render size onto the window (`screen`): FSR 1 where it is
+    /// smaller and the screen's format allows it, else one bilinear copy. `run` does it,
+    /// unless FSR 3.1 takes the picture (`set_defer_upscale`) and the caller does it where
+    /// FSR 3.1 fails.
+    pub fn upscale_final(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &wgpu::TextureView,
+        size: [u32; 2],
+        window: [u32; 2],
+    ) {
+        let overwrite = wgpu::Operations {
+            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            store: wgpu::StoreOp::Store,
+        };
+        let final_view = self.final_target.as_ref().map(|t| t.view.clone());
+        let final_filter = self.final_target.as_ref().map(|t| t.filter.clone());
+        if let Some(picture) = &final_filter
             && size[0] <= window[0]
             && size[1] <= window[1]
             && pack_fsr1_enabled()
@@ -5879,7 +5944,6 @@ impl PackPost {
             rp.set_bind_group(0, &group, &[]);
             rp.draw(0..3, 0..1);
         }
-        true
     }
 }
 

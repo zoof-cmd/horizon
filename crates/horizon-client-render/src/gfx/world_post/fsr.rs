@@ -194,6 +194,74 @@ impl MotionPass {
     }
 }
 
+/// What turns a shader pack's depthtex0 into the engine's depth convention
+/// (`fsr_pack_depth.wgsl`), what copies the engine's own depth where the pack wrote none,
+/// and the layout of their one binding, the depth read.
+pub(super) struct PackDepthPipelines {
+    pub(super) convert: wgpu::RenderPipeline,
+    pub(super) copy: wgpu::RenderPipeline,
+    pub(super) layout: wgpu::BindGroupLayout,
+}
+
+pub(super) fn pack_depth_pipeline(device: &wgpu::Device) -> PackDepthPipelines {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Horizon shader pack depth for FSR"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("fsr_pack_depth.wgsl").into()),
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Horizon shader pack depth for FSR"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Horizon shader pack depth for FSR"),
+        bind_group_layouts: &[Some(&layout)],
+        ..Default::default()
+    });
+    let pipeline = |entry: &str| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Horizon shader pack depth for FSR"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_full"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    PackDepthPipelines {
+        convert: pipeline("fs_depth"),
+        copy: pipeline("fs_copy"),
+        layout,
+    }
+}
+
 /// An FSR 3.1.4 context and the caller-owned shared textures its dispatch needs.
 /// The context is created for the largest render size and one output size, so a
 /// resize can start a fresh history instead of reusing incompatible allocations.
