@@ -1,5 +1,15 @@
 # Third-party notices
 
+## Meridian and Horizon (this fork's base)
+
+Armorizon is a rebranded fork of [Meridian](https://github.com/10yukine/meridian), Copyright (c)
+2026 Yukine and the Meridian contributors, which is itself a fork of
+[Horizon](https://playhorizon.dev/), Copyright (c) 2026 Ludovic Marie and the Horizon
+contributors. Both are licensed under LGPL-3.0-or-later (see `LICENSE`); the Meridian Android
+entry, launcher, mobile launcher UI, touch controls and packaging in this repository are their
+work, renamed only. The notices below cover the third-party code those projects build on and
+retain their original copyright holders.
+
 ## cap-std / cap-fs-ext
 
 `horizon-client` directly uses `cap-std` and `cap-fs-ext` 3.4.6 from
@@ -95,9 +105,22 @@ not refused. Its GL backend copies depth and stencil textures with a framebuffer
 `glCopyTexSubImage` read only colour and left the copy empty. Its DirectX 12 backend leaves out
 an adapter that offers neither `IDXGIAdapter4` nor `IDXGIAdapter3`, where an `unwrap` ended the
 program, and gives an intermediate texture-copy buffer's allocation back when its command
-encoder is reset, where only the resource was dropped and the allocation leaked. It is licensed under MIT or
+encoder is reset, where only the resource was dropped and the allocation leaked. Armorizon changed
+its Vulkan backend too: with `HORIZON_VK_PIPELINE_CACHE` set, the device keeps a pipeline cache in
+that file (`src/vulkan/disk_cache.rs`). It is licensed under MIT or
 Apache-2.0; both licenses are in that folder
 (`LICENSE.MIT`, `LICENSE.APACHE`).
+
+## winit
+
+`third_party/winit` is [winit](https://github.com/rust-windowing/winit) 0.30.13 by the winit
+contributors, licensed under Apache-2.0 (`LICENSE` in that folder). Its Android backend has an
+input hook (`platform::android::set_input_hook`, marked "Horizon's patch") that hands the app each
+raw input event first, so controllers and mice reach the game. The hook is from
+[Starling](https://github.com/starling-client/starling) at
+[5432370d5736](https://github.com/starling-client/starling/tree/5432370d573642041585c69b40fb045b27133488)
+(`third_party/winit`), under the MIT license, copyright (c) 2026 Ludovic Marie and the Horizon
+contributors. Starling credits Vasysik's Horizon Android for it.
 
 ## naga
 
@@ -180,6 +203,28 @@ stroke in `currentColor`.
 `crates/horizon-theme/icons/glass/discord.svg` is Discord's logo as drawn by
 [Simple Icons](https://github.com/simple-icons/simple-icons) 13.21.0 (CC0 1.0). The logo is Discord's
 trademark, used only on the button that opens Horizon's Discord server.
+
+## Tabler Icons
+
+The mobile launcher's icons (`home`, `puzzle`, `shirt`, `settings`, `pencil`, `trash`) are the outline path data of
+[Tabler Icons](https://github.com/tabler/tabler-icons) 3.24.0, drawn as strokes in
+`crates/horizon-client/src/mobile_launcher/widgets.rs`. Copyright (c) 2020-2024 Paweł Kuna,
+under the MIT license:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
+OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## AMD FidelityFX SDK (FSR 3.1 frame generation)
 
@@ -407,6 +452,99 @@ Starling's `crates/horizon-client-render/src/touch.rs` at the same commit.
 `crates/horizon-client-render/src/android_runtime.rs` and `android_runtime/tests/` are adapted from the
 input part of Starling's `crates/horizon-client-render/src/android_runtime.rs` at the same commit.
 
+`crates/horizon-client/src/game/interface/touch_world.rs` (world taps and holds acting where the
+finger is, and aiming with the gyroscope) is adapted from the touch handling in Starling's
+`crates/horizon-client/src/game/pad.rs` and `game.rs` at the same commit and `game/touch.rs` (`touch_gyro`)
+at 5432370d5736.
+
+`crates/horizon-client-render/src/touch/gyro.rs` is Starling's `gyro_turn`
+(`crates/horizon-client/src/touch.rs`) and its test, at
+[5432370d5736](https://github.com/starling-client/starling/tree/5432370d573642041585c69b40fb045b27133488).
+
+`crates/meridian-launcher/src/diagnostics.rs` is adapted from the diagnostic export and redaction of
+Starling's `crates/horizon-client/src/diagnostics.rs` at v0.9.0 (MIT, Copyright (c) 2026 Ludovic Marie
+and the Horizon contributors), and `packaging/android/java/.../MeridianActivity.java`'s `exitReasons`
+from its Android exit-history report (`diagnostics/exit_reports.rs`).
+
+`packaging/android/java/io/github/zoofcmd/armorizon/ArmorizonActivity.java` and
+`crates/meridian-android/src/activity.rs` adapt the pointer capture, link opening, restart,
+vibration, active DNS server lookup (`dnsServers` / `horizon_protocol::set_name_servers`) and gyroscope of
+Starling's `packaging/android/java/io/github/juanluci/starling/StarlingActivity.java` and its
+`with_activity`, `dns_servers`, `gyroscope`, `take_gyro` and `vibrate` (`crates/horizon-client/src/android.rs`), and
+`packaging/android/java/io/github/zoofcmd/armorizon/RestartActivity.java` adapts the restart in
+Starling's `LauncherActivity.java`, at
+[5432370d5736](https://github.com/starling-client/starling/tree/5432370d573642041585c69b40fb045b27133488).
+
+`crates/meridian-launcher/src/controls_art.rs` and `crates/meridian-launcher/assets/bedrock-controls.json`
+are adapted from Starling's `crates/horizon-client/src/android_control_assets.rs` and
+`packaging/android/bedrock-controls.json`, and the MCPE sprite choice in
+`crates/horizon-client-render/src/touch/draw.rs` from its `android_controls.rs`, at the same
+commit. The control artwork itself is Mojang's
+([bedrock-samples](https://github.com/Mojang/bedrock-samples)): the app downloads it on the phone
+at a pinned revision and checks each file's SHA-256; Armorizon never ships it.
+
+`crates/meridian-launcher/src/ely.rs` and the Ely.by routing in
+`crates/horizon-client-render/src/auth.rs` are adapted from Starling's
+`crates/starling-account/src/ely.rs` and `crates/horizon-client-render/src/auth.rs`
+at [5432370d5736](https://github.com/starling-client/starling/tree/5432370d573642041585c69b40fb045b27133488).
+Starling credits Vasysik's Horizon Android for the original Ely.by integration.
+
+`crates/meridian-launcher/src/account/skins.rs` is adapted from Starling's
+`crates/starling-account/src/skins.rs` at
+[5432370d5736](https://github.com/starling-client/starling/tree/5432370d573642041585c69b40fb045b27133488).
+Starling credits Vasysik's Horizon Android (`launcher/src/skins/cloud.rs`) for the original skin
+upload.
+
+`crates/horizon-client-render/src/touch/editor.rs` adapts the drag handling,
+preview, and save/cancel model in Starling's
+`crates/horizon-client-render/src/android_controls/editor.rs` at
+[5432370d5736](https://github.com/starling-client/starling/tree/5432370d573642041585c69b40fb045b27133488).
+
+`crates/horizon-client-render/src/hud.rs` (`set_gpu_texture_side`, `atlas_limit`, which holds the HUD
+atlas to the GPU's largest texture), `crates/horizon-client-render/src/hud/model_reducing.rs`
+(`layout_shrinking_non_ui`, which halves the textures that are not the interface's until the atlas fits) and the
+`set_gpu_texture_side` call in `crates/horizon-client-render/src/gfx/surface_setup.rs` are adapted from Starling's
+`crates/horizon-client-render/src/hud.rs` (`GPU_TEXTURE_SIDE`, `atlas_limit`, `layout_within`) and `gfx.rs`
+at v0.9.0 (MIT, Copyright (c) 2026 Ludovic Marie and the Horizon contributors),
+[5432370d5736](https://github.com/starling-client/starling/tree/5432370d573642041585c69b40fb045b27133488).
+
+`crates/horizon-client-render/src/gfx.rs` (`waits_for_window`, `suspend`/`resume`),
+`crates/horizon-client-render/src/audio.rs` (`suspend_output`/`resume_output`),
+`crates/horizon-client-render/src/gfx/surface_setup.rs` (`first_present_mode`), and the
+background/focus-loss lifecycle handling in `crates/horizon-client/src/game.rs` and
+`crates/horizon-client/src/game/runtime/{window_handler,loading_screen}.rs` adapt Android
+lifecycle and surface/audio suspension fixes from Starling `v0.9.0` (MIT, commits
+`cbd3d03bf5`, `03857eb52c`, `781c052f47`, `ff17a30b8d`) and Vasysik's Horizon Android
+(`f5cf0231bc`, MIT, for `first_present_mode` and `loading_frame_due`).
+
+`packaging/android/AndroidManifest.xml` (`VIEW`/`SEND` `.hmod` and `.zip` intent filters)
+and `packaging/android/java/io/github/zoofcmd/armorizon/ArmorizonActivity.java` (incoming
+intent file staging) adapt the file-opening flow from Starling `v0.9.0` (`AndroidManifest.xml`
+and `LauncherActivity.java`, MIT).
+
+`crates/meridian-android/src/perf.rs` (ADPF performance hint session lifecycle, `AThermal`
+queries, and `ANativeWindow_setFrameRate`), `crates/meridian-android/src/activity.rs`
+(`max_refresh_rate`), and `ArmorizonActivity.maxRefreshRate` adapt the Android frame-pacing
+and thermal integration from Starling `v0.9.0` (`crates/horizon-client/src/android.rs`,
+`crates/horizon-client/src/ha_launcher/device_runtime.rs`, and
+`packaging/android/java/io/github/juanluci/starling/StarlingActivity.java`, MIT).
+
+`third_party/wgpu-hal/src/vulkan/relaxed.rs` and `#half` SPIR-V precision relaxation in
+`third_party/wgpu-hal/src/vulkan/device.rs`, together with `crates/horizon-client-render/src/gfx/{adreno,solid_paths,late_sky}.rs`,
+`flat::quad_ranges`, `arena::{page_ceiling, prewarm, keep_spare}`, and WGSL settled/late-sky
+entry points adapt mobile GPU optimization paths from Starling `v0.9.0` (`69b9e41d00`,
+`1658ff78ff`, `5bcaf00013`) and Vasysik's Horizon Android (`acfb2bae43`, `8c08d71508`, MIT).
+
+`crates/horizon-client-render/src/gfx/pack_post.rs` (`used_groups`),
+`crates/horizon-shaders/src/translate/shadowed_types.rs`, `hz_finite` in
+`crates/horizon-shaders/src/translate/{rewrite,mod}.rs`, `Screens::profiles_by_cost` and
+option caps in `crates/horizon-shaders/src/{screens,options,pack}.rs`, and mobile Auto shader
+profile/resolution cap helpers in `crates/horizon-client-render/src/phone_defaults.rs` and
+`crates/horizon-client/src/game/{interface/shader_packs,runtime/frame_autotune}.rs` adapt
+shader-pack compatibility and mobile auto-tuning fixes from Starling `v0.9.0` (MIT, Copyright (c)
+2026 Ludovic Marie and the Horizon contributors,
+[5432370d5736](https://github.com/starling-client/starling/tree/5432370d573642041585c69b40fb045b27133488)).
+
 ## PCG3D hash
 
 `hash3` in `crates/horizon-client-render/src/hdr.wgsl`, the noise HDR10 output's dither is made from, is the
@@ -432,3 +570,16 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FO
 OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+## Logical Zoom behavior reference
+
+`mods/logical-zoom/` independently implements the behavior of Logical Zoom 0.0.37,
+a client mod by LogicalGeekBoy and its contributors, distributed under the MIT license:
+<https://github.com/logicalgeekboy/logical_zoom>. This implementation uses no source
+text or assets from that mod.
+
+## Bedrock HUD behavior references
+
+`mods/bedrock-hud/` independently implements HUD behavior observed in BedrockIfy
+1.11.8+mc26.2 (Juan Carlos and contributors, GPL-3.0) and Bedrock Hotbar
+1.11.3-fabric+26.3 (Bizarre Cube, MIT). No original source text, code or assets are included.

@@ -852,14 +852,22 @@ impl Conn {
                 return;
             }
         }
-        if self
-            .stalled
-            .is_some_and(|t| now.duration_since(t) > self.timeout)
-        {
-            return self.end(now, "Disconnected");
-        }
-        if !self.left && now.duration_since(self.last_read) > self.timeout {
-            return self.end(now, horizon_protocol::Error::timed_out().to_string());
+        // A memory connection's client is a thread of this process (the integrated server's
+        // own player, a splitscreen player): it can't be silent or slow on a network, and when
+        // it ends the pipe closes by itself. What can pass is time with the whole process
+        // frozen (Android's cached-app freezer keeps the monotonic clock running): the first
+        // sweep after the thaw saw "nothing read for 30 s" before the client had run, and
+        // closed the player's pipe, "End of stream". So only a network peer is timed.
+        if !matches!(self.io, Io::Memory(_)) {
+            if self
+                .stalled
+                .is_some_and(|t| now.duration_since(t) > self.timeout)
+            {
+                return self.end(now, "Disconnected");
+            }
+            if !self.left && now.duration_since(self.last_read) > self.timeout {
+                return self.end(now, horizon_protocol::Error::timed_out().to_string());
+            }
         }
         if !self.draining
             && let Some(body) = self.session.tick(now)
@@ -1076,13 +1084,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn a_silent_client_times_out() {
-        let (a, b) = Pipe::pair();
-        let mut client = Connection::local(a);
-        let served = serve(Connection::local(b), quiet, Duration::from_millis(300));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut client = Connection::connect("127.0.0.1", port, Duration::from_secs(5)).unwrap();
+        let server = Connection::from_stream(listener.accept().unwrap().0).unwrap();
+        let served = serve(server, quiet, Duration::from_millis(300));
         assert_eq!(served.next(), Seen::Left("Timed out".into()));
         assert_eq!(served.next(), Seen::Closed);
         assert!(client.recv().is_err());
+    }
+
+    /// The phone's own player (a memory connection) is never timed: Android freezes the whole
+    /// process with the clock running, and the sweep after the thaw must not call the client
+    /// that never got to run "silent" (B2: "Connection Lost: End of stream").
+    #[test]
+    fn a_silent_memory_client_is_not_timed_out() {
+        let (a, b) = Pipe::pair();
+        let mut client = Connection::local(a);
+        let served = serve(Connection::local(b), quiet, Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(served.seen.try_recv().is_err(), "ended after its silence");
+        // Still carrying packets both ways.
+        served.send(vec![body(5, 4)], None);
+        assert_eq!(client.recv().unwrap(), packet(&body(5, 4)));
+        client.send(&body(6, 4)).unwrap();
+        assert_eq!(served.next(), Seen::Packet(6, body(6, 4)[1..].to_vec()));
+        // Only its own end closes it.
+        drop(client);
+        assert_eq!(served.next(), Seen::Left("Disconnected".into()));
+        assert_eq!(served.next(), Seen::Closed);
     }
 
     /// A client that reads nothing holds its disconnect unwritten; a close

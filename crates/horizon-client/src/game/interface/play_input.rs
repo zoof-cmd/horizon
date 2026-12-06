@@ -349,6 +349,9 @@ impl Game<'_> {
             // releaseAll lets go of keyDebugModifier too: a modifier held on a mouse
             // button whose release a sign, book or dialog then takes is not left down.
             self.debug_keys.modifier_down = false;
+            // Armorizon: a screen opening lets go of the keys the touch toggle buttons hold.
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            self.pad.touch.release_latched();
         }
         self.sync_toggle(0);
         self.sync_toggle(1);
@@ -632,6 +635,11 @@ impl Game<'_> {
 
     /// Whether a device holds the key mapping named `mapping` (`key.use`).
     pub(super) fn input_holds(&self, mapping: &str) -> bool {
+        // Armorizon: a finger on the down button (flying, swimming) holds sneak.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if mapping == "key.sneak" && self.pad.touch.sneak_held() {
+            return true;
+        }
         match &self.input_source {
             // A scripted run holds only what its script does.
             Some(_) if self.input_source_muted() => false,

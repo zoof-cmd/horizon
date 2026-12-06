@@ -11,8 +11,17 @@ use horizon_client::{
 impl Game<'_> {
     /// Whether a text box has focus right now (the fields `ime_commit` can fill).
     pub(super) fn text_field_focused(&mut self) -> bool {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.pad.touch.editor_typing() {
+            return true;
+        }
         if self.dialog_open() {
             return self.dialog_has_text_field();
+        }
+        // Armorizon: a world starting from the title takes no typing, so the phone's keyboard
+        // doesn't cover its loading screen (the name or search field keeps its focus till then).
+        if self.title_input_active() && self.integrated_starting.is_some() {
+            return false;
         }
         if self.title_input_active()
             && let Some(title) = self.title.as_mut()
@@ -34,7 +43,7 @@ impl Game<'_> {
                 .is_some_and(|s| s.search_focused()),
             // The language list's search, the settings search and the pack
             // screen's search (OptionsUi::typing).
-            Screen::Options => self.ui.options.typing(),
+            Screen::Options => self.ui.options.typing() || self.options_waiting_for_key(),
             Screen::WorldOptions => self.world_options_typing(),
             Screen::Creative => self.mod_browser_typing() || self.creative_screen.tab().search,
             Screen::BlockEditor => self.block_editor.as_ref().is_some_and(|s| s.text_focused()),
@@ -47,7 +56,10 @@ impl Game<'_> {
 
     /// Allow the input method only while a text box has focus.
     pub(super) fn sync_ime(&mut self) {
-        let want = self.text_field_focused();
+        // On phones focus alone doesn't open the keyboard (screens focus their search or name
+        // field as they open): a tap does (`window_handler`'s touch). Losing focus still closes it.
+        let want = self.text_field_focused()
+            && (self.ime_allowed || !cfg!(any(target_os = "android", target_os = "ios")));
         if want != self.ime_allowed
             && let Some(window) = &self.window
         {
@@ -65,6 +77,11 @@ impl Game<'_> {
     /// `WindowEvent::Ime(Preedit)`: `KeyboardHandler.textEditing`. The text
     /// still being composed is shown under the focused field's caret.
     pub(super) fn ime_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
+        // A letter still being composed is the key a waiting binding takes.
+        if self.screen == Screen::Options && self.options_waiting_for_key() {
+            self.options_type(text);
+            return;
+        }
         let taken = self.text_field_focused();
         let event = PreeditEvent::from_winit(text, cursor);
         // ScreenEvent.Preedit.Pre, then the screen's handler (the focused
@@ -123,6 +140,10 @@ impl Game<'_> {
     pub(super) fn flush_ime(&mut self, hud: &mut HudBatch) {
         preedit::draw_overlay(hud, &self.gui.atlas);
         let Some([x0, y0, x1, y1]) = preedit::take_text_input_area() else {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                self.caret_row = None;
+            }
             return;
         };
         let scale = hud.scale;
@@ -130,6 +151,10 @@ impl Game<'_> {
         let y = (y0 * scale).round() as i32;
         let width = (((x1 - x0) * scale).round() as i32).max(1);
         let height = (((y1 - y0) * scale).round() as i32).max(1);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            self.caret_row = Some([f64::from(y), f64::from(y + height)]);
+        }
         let area = [x, y, width, height];
         if self.ime_area == Some(area) {
             return;
@@ -165,6 +190,11 @@ impl Game<'_> {
 
     /// A committed character into the focused text box.
     fn ime_type(&mut self, text: &str) {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.pad.touch.editor_typing() {
+            self.pad.touch.editor_text(text);
+            return;
+        }
         if !self.text_field_focused() {
             return;
         }
@@ -181,7 +211,7 @@ impl Game<'_> {
                 Screen::CommandBlock => self.command_block_type(text),
                 Screen::Social => self.social_type(text),
                 Screen::DebugOptions => self.debug_options_type(text),
-                Screen::Options => self.ui.options.type_text(&self.gui.atlas, text),
+                Screen::Options => self.options_type(text),
                 Screen::WorldOptions => self.world_options_text(Some(text)),
                 Screen::BlockEditor => self.block_editor_type(text),
                 Screen::Inventory | Screen::Creative if self.mod_browser_typing() => {

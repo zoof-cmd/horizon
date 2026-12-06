@@ -3,11 +3,11 @@
 // Starling contributors. Copyright (c) 2026 Ludovic Marie and the Horizon contributors, under the
 // same MIT license as Horizon (LICENSE at the repository root).
 
-//! Drawing the touch controls on the HUD, in GUI pixels. Buttons use the
-//! resource pack's own button sprite (`widget/button`, highlighted while held)
-//! with a short label; the joystick, the D-pad and the tap marker are plain
-//! shapes. No art of its own ships with the game. Custom buttons draw
-//! the same way (see `custom.rs`).
+//! Drawing the touch controls on the HUD, in GUI pixels. With Bedrock's control artwork downloaded
+//! (`meridian_launcher::controls_art`) the gameplay controls take the MCPE look, the default; the
+//! sprite choice is adapted from Starling's `crates/horizon-client-render/src/android_controls.rs`
+//! at 5432370d5736. Otherwise buttons use the resource pack's own button sprite (`widget/button`,
+//! highlighted while held) with a short label, and movement Armorizon's geometric tiles.
 use super::{Control, Mode, Placement, Role, TouchControls, layout};
 use crate::gamepad::{Button, PadState};
 use crate::hud::{HudAtlas, HudBatch, rgba};
@@ -15,6 +15,12 @@ use crate::lang;
 
 const BUTTON: &str = "gui/sprites/widget/button";
 const BUTTON_HELD: &str = "gui/sprites/widget/button_highlighted";
+/// A sprite of Bedrock's control artwork: present, the controls take the MCPE look.
+const MCPE: &str = "gui/bedrock/ui/jump";
+
+fn mcpe(a: &HudAtlas) -> bool {
+    a.sprites.contains_key(MCPE)
+}
 
 impl TouchControls {
     /// Draws every visible control, then the tap marker in the tap schemes.
@@ -32,14 +38,24 @@ impl TouchControls {
             }
             let bounds = square(b, p.center, p.size);
             let rect = p.rect(self.aspect());
-            let pressed = self.held(control, &state)
-                || self
+            // Armorizon: only a finger that landed on the control presses it (and while it is
+            // still over it), not a look finger sliding across.
+            let pressed = self.held(control, &state) || self.pressed_by_finger(control, rect);
+            self.draw_control(b, a, control, bounds, pressed, color);
+        }
+        // Armorizon: the player's key buttons, over the built-in controls.
+        if !self.auxiliary_only {
+            for (i, key) in self.settings.mode_keys().iter().enumerate() {
+                let Some(p) = self.key_place(i) else { continue };
+                let pressed = self
                     .fingers
                     .values()
-                    .any(|(_, point)| layout::contains(rect, *point));
-            button(b, a, bounds, &self.label(control), pressed, color);
+                    .any(|(r, _)| matches!(r, Role::Key(k) if *k == key.key))
+                    || self.latched_keys.contains(&key.key.as_str());
+                let color = rgba(255, 255, 255, alpha(p.opacity));
+                key_button(b, a, square(b, p.center, p.size), &key.key, true, pressed, color);
+            }
         }
-        self.draw_custom(b, a);
         if let Some(point) = self.pointer() {
             let center = [point[0] * b.width, point[1] * b.height];
             let radius = self.settings.circle_size / 2.0;
@@ -54,26 +70,87 @@ impl TouchControls {
         }
     }
 
+    /// Armorizon: the button that closes an open inventory, where the layout puts it.
+    pub fn draw_close(&self, b: &mut HudBatch, a: &HudAtlas) {
+        let p = self.close_place();
+        let color = rgba(255, 255, 255, alpha(p.opacity));
+        key_button(b, a, square(b, p.center, p.size), "x", false, false, color);
+    }
+
+    /// Armorizon: the switch beside the close button that makes a tap in an inventory a Shift-click
+    /// (quick move), shown pressed while on.
+    pub fn draw_quick_move(&self, b: &mut HudBatch, a: &HudAtlas, on: bool) {
+        let p = self.quick_move_place();
+        let color = rgba(255, 255, 255, alpha(p.opacity));
+        key_button(b, a, square(b, p.center, p.size), "Shift", false, on, color);
+    }
+
+    /// Draw the action button in both gameplay and the layout editor.
+    pub(super) fn draw_control(
+        &self,
+        b: &mut HudBatch,
+        a: &HudAtlas,
+        control: Control,
+        bounds: [f32; 4],
+        pressed: bool,
+        color: u32,
+    ) {
+        if mcpe(a) {
+            let drew_sprite = self
+                .mcpe_sprite(control)
+                .is_some_and(|name| mcpe_sprite(b, a, name, pressed, bounds, color));
+            let inventory_docked = control == Control::Inventory
+                && !self.editing()
+                && self.settings.inventory_on_hotbar
+                && self.hotbar_cell().is_some();
+            if drew_sprite || mcpe_icon(b, a, control, bounds, pressed, color, inventory_docked) {
+                return;
+            }
+        }
+        button(b, a, bounds, &self.label(control), pressed, color);
+    }
+
+    /// Whether a finger that landed on `control` is still over `rect`, its rectangle.
+    pub(super) fn pressed_by_finger(&self, control: Control, rect: [f32; 4]) -> bool {
+        self.landed.iter().any(|(id, c)| {
+            *c == control
+                && self
+                    .fingers
+                    .get(id)
+                    .is_some_and(|(_, point)| layout::contains(rect, *point))
+        })
+    }
+
     /// Whether a control shows as held: its button is down, or it latched.
     fn held(&self, control: Control, state: &PadState) -> bool {
-        let sneaking = if self.inventory_mode {
-            self.inventory_shift
-        } else {
-            self.sneaking
-        };
-        if control == Control::Sneak && sneaking {
-            return true;
-        }
-        if self.inventory_mode
-            && Self::inventory_token(control)
-                .is_some_and(|token| self.held_custom_tokens().any(|held| held == token))
-        {
+        if control == Control::Sneak && self.sneaking {
             return true;
         }
         Self::button(control).is_some_and(|button| match button {
             Button::LeftTrigger => state.triggers[0] > 0.0,
             Button::RightTrigger => state.triggers[1] > 0.0,
             _ => state.held(button),
+        })
+    }
+
+    /// The control's Bedrock sprite (the MCPE look), where Bedrock has one: the gameplay
+    /// controls. The others keep their labelled buttons.
+    fn mcpe_sprite(&self, control: Control) -> Option<&'static str> {
+        let dpad = self.settings.mode == Mode::Dpad;
+        Some(match control {
+            Control::Sprint => "ui/sprint",
+            Control::Attack => "ui/attack",
+            Control::Use => "ui/interact",
+            Control::Jump if self.swimming => "controls/waterascend",
+            Control::Sneak if self.swimming => "controls/waterdescend",
+            Control::Jump if self.vertical_movement => "controls/flyingascend",
+            Control::Sneak if self.vertical_movement => "controls/flyingdescend",
+            Control::Sneak if self.mounted => "controls/dismount",
+            Control::Jump if dpad => "controls/jump",
+            Control::Sneak if dpad => "controls/sneak",
+            Control::Jump => "ui/jump",
+            Control::Sneak => "ui/sneak",
+            _ => return None,
         })
     }
 
@@ -103,7 +180,7 @@ impl TouchControls {
         lang::get(key)
     }
 
-    /// The joystick (a rim and a knob) or the D-pad (four arrow buttons).
+    /// The joystick or the D-pad, with movement highlighted while held.
     fn draw_move(
         &self,
         b: &mut HudBatch,
@@ -122,22 +199,431 @@ impl TouchControls {
             None if self.dynamic_joystick() => return,
             _ => p.center,
         };
-        let [x, y, size, _] = square(b, center, p.size);
-        if self.settings.mode == Mode::Dpad {
-            let cell = size / 3.0;
-            for ([dx, dy], label, pressed) in dpad(state.left) {
-                let bounds = [x + cell * dx, y + cell * dy, cell, cell];
-                button(b, a, bounds, label, pressed, color);
-            }
-            return;
+        let bounds = square(b, center, p.size);
+        draw_movement(
+            b,
+            a,
+            bounds,
+            self.settings.mode,
+            state.left,
+            anchor.is_some(),
+            color,
+        );
+    }
+}
+
+/// Draws movement for gameplay and the layout preview, with Armorizon tiles as the fallback.
+pub(super) fn draw_movement(
+    b: &mut HudBatch,
+    a: &HudAtlas,
+    [x, y, size, _]: [f32; 4],
+    mode: Mode,
+    axis: [f32; 2],
+    held: bool,
+    color: u32,
+) {
+    let movement_sprites: &[&str] = if mode == Mode::Dpad {
+        &[
+            "gui/bedrock/controls/up",
+            "gui/bedrock/controls/left",
+            "gui/bedrock/controls/right",
+            "gui/bedrock/controls/down",
+        ]
+    } else {
+        &["gui/bedrock/ui/joystick_frame", "gui/bedrock/ui/joystick_knob"]
+    };
+    if mcpe(a)
+        && movement_sprites
+            .iter()
+            .all(|name| a.sprites.contains_key(*name))
+    {
+        mcpe_movement(b, a, [x, y, size], mode, axis, color);
+        return;
+    }
+    let opacity = color.to_le_bytes()[3];
+    if mode == Mode::Dpad {
+        let cell = size / 3.0;
+        for ([dx, dy], label, pressed) in dpad(axis) {
+            let center = [x + cell * (dx + 0.5), y + cell * (dy + 0.5)];
+            movement_tile(b, a, center, (cell - 1.0).max(1.0), pressed, opacity);
+            arrow(b, a, center, cell, label, color);
         }
-        let middle = [x + size / 2.0, y + size / 2.0];
-        let [r, g, blue, opacity] = color.to_le_bytes();
-        ring(b, a, middle, size / 2.0, color);
-        disc(b, a, middle, size / 2.0, rgba(0, 0, 0, opacity / 3));
-        let knob = knob(middle, state.left, size);
-        disc(b, a, knob, size * 0.17, rgba(r, g, blue, opacity / 2));
-        ring(b, a, knob, size * 0.17, color);
+        return;
+    }
+    let middle = [x + size / 2.0, y + size / 2.0];
+    movement_tile(b, a, middle, size, false, opacity / 2);
+    let knob = knob(middle, axis, size);
+    movement_tile(b, a, knob, size * 0.36, held, opacity);
+    let r = size * 0.065;
+    let [x, y] = knob;
+    b.fill_quad(a, [[x, y - r], [x + r, y], [x, y + r], [x - r, y]], color);
+}
+
+/// Bedrock's movement: its D-pad keys (the diagonals while a row's arrow is held, as Bedrock
+/// shows them) or its joystick's frame and knob.
+fn mcpe_movement(
+    b: &mut HudBatch,
+    a: &HudAtlas,
+    [x, y, size]: [f32; 3],
+    mode: Mode,
+    axis: [f32; 2],
+    color: u32,
+) {
+    if mode == Mode::Dpad {
+        let cell = size / 3.0;
+        for ([dx, dy], label, pressed) in dpad(axis) {
+            let name = match label {
+                "^" => "controls/up",
+                "<" => "controls/left",
+                ">" => "controls/right",
+                _ => "controls/down",
+            };
+            mcpe_sprite(b, a, name, pressed, [x + cell * dx, y + cell * dy, cell, cell], color);
+        }
+        if axis[1].abs() > 0.2 {
+            let (row, prefix) = if axis[1] > 0.0 { (0.0, "up") } else { (2.0, "down") };
+            for (column, side, pressed) in
+                [(0.0, "left", axis[0] < -0.2), (2.0, "right", axis[0] > 0.2)]
+            {
+                let name = format!("controls/{prefix}_{side}");
+                let cell_at = [x + cell * column, y + cell * row, cell, cell];
+                mcpe_sprite(b, a, &name, pressed, cell_at, color);
+            }
+        } else if axis[0].abs() > 0.2 {
+            // Armorizon: left or right held shows that column's diagonals, as Bedrock does.
+            let (column, side) = if axis[0] < 0.0 { (0.0, "left") } else { (2.0, "right") };
+            for (row, prefix) in [(0.0, "up"), (2.0, "down")] {
+                let name = format!("controls/{prefix}_{side}");
+                let cell_at = [x + cell * column, y + cell * row, cell, cell];
+                mcpe_sprite(b, a, &name, false, cell_at, color);
+            }
+        }
+        return;
+    }
+    mcpe_sprite(b, a, "ui/joystick_frame", false, [x, y, size, size], color);
+    let k = size * 0.34;
+    let [kx, ky] = knob([x + size / 2.0, y + size / 2.0], axis, size);
+    mcpe_sprite(b, a, "ui/joystick_knob", false, [kx - k / 2.0, ky - k / 2.0, k, k], color);
+}
+
+/// Draws one of the top-bar custom icons (`"settings"` or `"offhand"`): uses the composited
+/// single-layer `gui/meridian/top/{icon_name}` sprite when present, falling back to a stripped
+/// Pause frame with the `12×12` glyph from `key_icons` (e.g. in test atlases).
+fn draw_top_icon(
+    b: &mut HudBatch,
+    a: &HudAtlas,
+    bounds: [f32; 4],
+    color: u32,
+    icon_name: &str,
+) -> bool {
+    let top = format!("gui/meridian/top/{icon_name}");
+    if a.sprites.contains_key(&top) {
+        b.sprite_scaled(a, &top, bounds[0], bounds[1], bounds[2], bounds[3], color);
+        return true;
+    }
+    if !a.sprites.contains_key("gui/bedrock/gui") {
+        return false;
+    }
+    let [x, y, w, _] = bounds;
+    let texel = w / 18.0;
+    for (source, to) in [
+        ([200.0, 64.0, 18.0, 4.0], [x, y, w, 4.0 * texel]),
+        (
+            [200.0, 76.0, 18.0, 6.0],
+            [x, y + 12.0 * texel, w, 6.0 * texel],
+        ),
+        (
+            [200.0, 68.0, 5.0, 8.0],
+            [x, y + 4.0 * texel, 5.0 * texel, 8.0 * texel],
+        ),
+        (
+            [213.0, 68.0, 5.0, 8.0],
+            [x + 13.0 * texel, y + 4.0 * texel, 5.0 * texel, 8.0 * texel],
+        ),
+        (
+            [202.0, 66.0, 1.0, 1.0],
+            [x + 5.0 * texel, y + 4.0 * texel, 8.0 * texel, 8.0 * texel],
+        ),
+    ] {
+        gui_region(b, a, source, to, color);
+    }
+    sprite_region_inset(
+        b,
+        a,
+        &super::key_icons::sprite(icon_name, false),
+        [5.0, 4.0, 12.0, 12.0],
+        [x + 3.0 * texel, y + 2.0 * texel, 12.0 * texel, 12.0 * texel],
+        color,
+        0.0,
+    );
+    true
+}
+
+/// Bedrock's icon buttons (Armorizon): the top row as Bedrock's framed icons in its `gui.png`
+/// (the figure, as its emote button, for the camera's perspective), the touch settings and swap
+/// hands from `key_icons` in the same frame, and the inventory as the composited Bedrock-style
+/// hotbar cell (falling back to Bedrock's `gui.png` hotbar cell with `ui/more-dots`).
+/// False for a control Bedrock has no icon for.
+fn mcpe_icon(
+    b: &mut HudBatch,
+    a: &HudAtlas,
+    control: Control,
+    bounds: [f32; 4],
+    pressed: bool,
+    color: u32,
+    inventory_docked: bool,
+) -> bool {
+    let raw_color = color;
+    let color = if pressed { dimmed(color) } else { color };
+    let [x, y, w, h] = bounds;
+    match control {
+        Control::Perspective => gui_region(b, a, [236.0, 46.0, 18.0, 18.0], bounds, color),
+        Control::Chat => gui_region(b, a, [200.0, 82.0, 18.0, 18.0], bounds, color),
+        Control::Pause => gui_region(b, a, [200.0, 64.0, 18.0, 18.0], bounds, color),
+        Control::Debug => gui_region(b, a, [236.0, 82.0, 18.0, 18.0], bounds, color),
+        Control::Settings => draw_top_icon(b, a, bounds, color, "settings"),
+        Control::Offhand => draw_top_icon(b, a, bounds, color, "offhand"),
+        Control::Inventory => {
+            let sprite = match (inventory_docked, pressed) {
+                (true, false) => "gui/meridian/inventory",
+                (true, true) => "gui/meridian/inventory_pressed",
+                (false, false) => "gui/meridian/inventory_standalone",
+                (false, true) => "gui/meridian/inventory_standalone_pressed",
+            };
+            if a.sprites.contains_key(sprite) {
+                b.sprite_scaled(a, sprite, x, y, w, h, raw_color);
+                return true;
+            }
+            if !gui_region(b, a, [160.0, 0.0, 22.0, 22.0], bounds, color) {
+                return false;
+            }
+            mcpe_sprite(
+                b,
+                a,
+                "ui/more-dots",
+                false,
+                [x + w * 0.2, y + h * 0.3, w * 0.6, h * 0.4],
+                color,
+            );
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Part of Bedrock's `gui.png` (texels `[x, y, w, h]`) drawn into `bounds`; false without it.
+fn gui_region(b: &mut HudBatch, a: &HudAtlas, source: [f32; 4], to: [f32; 4], color: u32) -> bool {
+    sprite_region(b, a, "gui/bedrock/gui", source, to, color)
+}
+
+/// Armorizon: the texels `[sx, sy, sw, sh]` of sprite `name` drawn over `[x, y, w, h]`.
+fn sprite_region(
+    b: &mut HudBatch,
+    a: &HudAtlas,
+    name: &str,
+    source: [f32; 4],
+    to: [f32; 4],
+    color: u32,
+) -> bool {
+    // A quarter texel in from each edge: the icons sit edge to edge in the sheet.
+    sprite_region_inset(b, a, name, source, to, color, 0.25)
+}
+
+fn sprite_region_inset(
+    b: &mut HudBatch,
+    a: &HudAtlas,
+    name: &str,
+    [sx, sy, sw, sh]: [f32; 4],
+    [x, y, w, h]: [f32; 4],
+    color: u32,
+    inset: f32,
+) -> bool {
+    let Some(mut r) = a.sprites.get(name).copied() else {
+        return false;
+    };
+    let (u, v) = (r.u0, r.v0);
+    let (du, dv) = ((r.u1 - u) / r.w as f32, (r.v1 - v) / r.h as f32);
+    r.u0 = u + (sx + inset) * du;
+    r.u1 = u + (sx + sw - inset) * du;
+    r.v0 = v + (sy + inset) * dv;
+    r.v1 = v + (sy + sh - inset) * dv;
+    b.rect_uv(x, y, w, h, r, color);
+    true
+}
+
+/// Armorizon: a key button the player added, or the close button: Bedrock's jump button without its
+/// icon (each of its texels drawn once, as the button is translucent) and `label` in the icon's
+/// place, black, or light grey and a texel lower when pressed, as Bedrock's icons are. Without
+/// Bedrock's art, the labelled button. `icon`: `label` names a key, whose label sprite
+/// ([`super::key_icons`]) takes the text's place when it has one (Pick, x and Shift have none).
+pub(super) fn key_button(
+    b: &mut HudBatch,
+    a: &HudAtlas,
+    bounds: [f32; 4],
+    label: &str,
+    icon: bool,
+    pressed: bool,
+    color: u32,
+) {
+    let name = if pressed {
+        "gui/bedrock/controls/jump_pressed"
+    } else {
+        "gui/bedrock/controls/jump"
+    };
+    if !mcpe(a) || !a.sprites.contains_key(name) {
+        button(b, a, bounds, label, pressed, color);
+        return;
+    }
+    let [x, y, w, h] = bounds;
+    let (px, py) = (w / 22.0, h / 22.0);
+    // The face's top row (the pressed button sits a texel lower) and its 14 rows.
+    let top = if pressed { 4.0 } else { 3.0 };
+    let at = |[sx, sy, sw, sh]: [f32; 4]| [x + sx * px, y + sy * py, sw * px, sh * py];
+    let part = |b: &mut HudBatch, source: [f32; 4]| {
+        sprite_region(b, a, name, source, at(source), color);
+    };
+    part(b, [0.0, 0.0, 22.0, top]);
+    part(b, [0.0, top + 14.0, 22.0, 8.0 - top]);
+    part(b, [0.0, top, 3.0, 14.0]);
+    part(b, [19.0, top, 3.0, 14.0]);
+    for [cx, cy] in [[3.0, top], [18.0, top], [3.0, top + 13.0], [18.0, top + 13.0]] {
+        part(b, [cx, cy, 1.0, 1.0]);
+    }
+    // The face, from one of its plain texels, where the icon was.
+    let face = [4.0, top + 1.0, 1.0, 1.0];
+    for to in [
+        [4.0, top, 14.0, 1.0],
+        [3.0, top + 1.0, 16.0, 12.0],
+        [4.0, top + 13.0, 14.0, 1.0],
+    ] {
+        sprite_region(b, a, name, face, at(to), color);
+    }
+    // The key's label sprite covers the whole frame, as the 22 texels it is drawn on.
+    if icon
+        && sprite_region(
+            b,
+            a,
+            &super::key_icons::sprite(label, pressed),
+            [0.0, 0.0, 22.0, 22.0],
+            bounds,
+            color,
+        )
+    {
+        return;
+    }
+    let opacity = color.to_le_bytes()[3];
+    let ink = if pressed {
+        rgba(230, 230, 230, opacity)
+    } else {
+        rgba(0, 0, 0, opacity)
+    };
+    // A texel per font pixel (7 tall, as the icons are), narrower if the label needs it.
+    let width = HudBatch::text_width(a, label).max(1.0);
+    let scale = py.min(15.0 * px / width);
+    let [cx, cy] = [x + 11.0 * px, y + (top + 7.0) * py];
+    let start = b.vertices.len();
+    b.text(a, label, cx - width / 2.0, cy - 4.0, ink, false);
+    b.scale_since(start, cx, cy, scale, scale);
+}
+
+/// A held icon, darker.
+fn dimmed(color: u32) -> u32 {
+    let [r, g, blue, opacity] = color.to_le_bytes();
+    let dim = |c: u8| (u16::from(c) * 7 / 10) as u8;
+    rgba(dim(r), dim(g), dim(blue), opacity)
+}
+
+/// A Bedrock sprite fitted into `bounds`, its pressed look while held where it has one.
+fn mcpe_sprite(
+    b: &mut HudBatch,
+    a: &HudAtlas,
+    name: &str,
+    pressed: bool,
+    [x, y, w, h]: [f32; 4],
+    color: u32,
+) -> bool {
+    let held = format!("gui/bedrock/{name}_pressed");
+    let sprite = if pressed && a.sprites.contains_key(&held) {
+        held
+    } else {
+        format!("gui/bedrock/{name}")
+    };
+    let Some(r) = a.sprites.get(&sprite).copied() else {
+        return false;
+    };
+    let scale = (w / r.w as f32).min(h / r.h as f32);
+    let (sw, sh) = (r.w as f32 * scale, r.h as f32 * scale);
+    b.sprite_scaled(a, &sprite, x + (w - sw) / 2.0, y + (h - sh) / 2.0, sw, sh, color);
+    true
+}
+
+/// A frosted square with stepped corners and a short highlight on its top edge.
+fn movement_tile(
+    b: &mut HudBatch,
+    a: &HudAtlas,
+    [x, y]: [f32; 2],
+    size: f32,
+    pressed: bool,
+    opacity: u8,
+) {
+    let edge = (size / 16.0).max(1.0).min(size / 6.0);
+    let x = x - size / 2.0;
+    let y = y - size / 2.0;
+    let outline = rgba(17, 24, 39, opacity);
+    let face = if pressed {
+        rgba(83, 115, 147, opacity)
+    } else {
+        rgba(37, 49, 68, opacity / 2)
+    };
+    b.fill(a, x + edge, y, size - 2.0 * edge, size, outline);
+    b.fill(a, x, y + edge, edge, size - 2.0 * edge, outline);
+    b.fill(
+        a,
+        x + size - edge,
+        y + edge,
+        edge,
+        size - 2.0 * edge,
+        outline,
+    );
+    b.fill(
+        a,
+        x + edge,
+        y + edge,
+        size - 2.0 * edge,
+        size - 2.0 * edge,
+        face,
+    );
+    b.fill(
+        a,
+        x + 3.0 * edge,
+        y + edge,
+        size - 6.0 * edge,
+        edge,
+        rgba(169, 207, 225, opacity),
+    );
+}
+
+fn arrow(b: &mut HudBatch, a: &HudAtlas, [x, y]: [f32; 2], cell: f32, direction: &str, color: u32) {
+    let step = (cell / 10.0).max(1.0);
+    let at = |u: f32, v: f32| {
+        let [u, v] = match direction {
+            "<" => [v, -u],
+            ">" => [-v, u],
+            "v" => [-u, -v],
+            _ => [u, v],
+        };
+        [x + u * step, y + v * step]
+    };
+    // Chevron formed from two stepped arms, with its tip filled only once.
+    for [u, v] in [
+        [-2.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, -1.0],
+        [1.0, 0.0],
+        [2.0, 1.0],
+    ] {
+        let [left, top] = at(u, v);
+        b.fill(a, left - step / 2.0, top - step / 2.0, step, step, color);
     }
 }
 
@@ -161,7 +647,7 @@ fn knob(middle: [f32; 2], left: [f32; 2], size: f32) -> [f32; 2] {
 }
 
 /// A placement's square in GUI pixels, `[x, y, size, size]`.
-pub(super) fn square(b: &HudBatch, center: [f32; 2], size: f32) -> [f32; 4] {
+fn square(b: &HudBatch, center: [f32; 2], size: f32) -> [f32; 4] {
     let size = size * b.height;
     [
         center[0] * b.width - size / 2.0,
@@ -171,13 +657,13 @@ pub(super) fn square(b: &HudBatch, center: [f32; 2], size: f32) -> [f32; 4] {
     ]
 }
 
-pub(super) fn alpha(opacity: f32) -> u8 {
+fn alpha(opacity: f32) -> u8 {
     (opacity.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// A labelled button: the pack's button sprite, or a plain frame when the
 /// pack has none. A held button darkens and its label drops a pixel.
-pub(super) fn button(
+fn button(
     b: &mut HudBatch,
     a: &HudAtlas,
     bounds: [f32; 4],

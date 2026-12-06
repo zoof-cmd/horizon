@@ -148,6 +148,9 @@ pub struct Flat {
     ranges: wgpu::Buffer,
     range_capacity: u64,
     range_data: Vec<Range>,
+    /// Solid index ranges from the last submitted flat frame.
+    quad_ranges: Vec<Range>,
+    quad_ranges_submitted: bool,
     /// Segments of `range_data` by index source: (source, first range,
     /// ranges).
     segments: Vec<(Source, u64, u64)>,
@@ -184,6 +187,16 @@ pub struct Flat {
 /// were 2.2 to 2.5 per section; a section's draw count now depends on the
 /// sides it shows the eye (`mesher::Sides`), so it counts sections.
 pub const MIN_SECTIONS: usize = 1600;
+const ADRENO_MIN_SECTIONS: usize = 512;
+
+/// Where `for_vanilla` holds: sections in view from which a frame is drawn flat.
+pub fn vanilla_min_sections(info: &wgpu::AdapterInfo) -> usize {
+    if super::adreno::adreno_vulkan(info) {
+        ADRENO_MIN_SECTIONS
+    } else {
+        MIN_SECTIONS
+    }
+}
 
 /// Whether flat draws exist: vertex shaders can read storage buffers large
 /// enough for an index page. A shader pack's terrain draws flat wherever they
@@ -196,13 +209,23 @@ pub fn wanted(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
 
 /// Whether frames without a shader pack's terrain draw flat: where the backend
 /// emulates multi-draw (Metal, past `MIN_SECTIONS`), on Intel Gen11/Gen12's Vulkan
-/// driver, on Qualcomm's Adreno under DirectX 12, or with `HORIZON_FLAT_DRAWS=1`.
-/// Elsewhere per-section draws stay.
+/// driver, on Qualcomm's Adreno (DX12 or Android Vulkan), on PowerVR Vulkan, or
+/// with `HORIZON_FLAT_DRAWS=1`.
 pub fn for_vanilla(info: &wgpu::AdapterInfo) -> bool {
     std::env::var("HORIZON_FLAT_DRAWS").as_deref() == Ok("1")
         || info.backend == wgpu::Backend::Metal
         || is_broken_intel_vulkan(info)
         || is_adreno_dx12(info)
+        || is_powervr_vulkan(info)
+        || super::adreno::adreno_vulkan(info)
+}
+
+/// On Android, PowerVR Rogue's Vulkan driver draws terrain in pieces with per-section draws: flat frames
+/// need neither `first_instance` nor a vertex offset.
+pub fn is_powervr_vulkan(info: &wgpu::AdapterInfo) -> bool {
+    cfg!(target_os = "android")
+        && info.backend == wgpu::Backend::Vulkan
+        && (info.vendor == 0x1010 || info.name.contains("PowerVR"))
 }
 
 /// Qualcomm's Adreno under DirectX 12 (Windows on Snapdragon, where Auto picks DirectX 12),
@@ -636,6 +659,8 @@ impl Flat {
             ranges: buffer(device, "Flat section ranges", 16, storage_usage),
             range_capacity: 1,
             range_data: Vec::new(),
+            quad_ranges: Vec::new(),
+            quad_ranges_submitted: false,
             segments: Vec::new(),
             empty: buffer(device, "No sorted indices", 16, storage_usage),
             calls: Vec::new(),
@@ -735,6 +760,10 @@ impl Flat {
         self.phase2_group = None;
         self.free_ids.clear();
         self.next_id = 0;
+        self.quad_ranges_submitted = false;
+    }
+    pub fn submitted(&mut self) {
+        self.quad_ranges_submitted = !self.quad_ranges.is_empty();
     }
     /// Takes over `from`'s block tables and section ids, with the arenas they describe
     /// (`Renderer::take_world`). Their bind groups name `from`'s origins: `bind_pages` makes
@@ -809,6 +838,7 @@ impl Flat {
         self.shadow_calls = [0; 2];
         self.marks = [0; MARKS];
         self.pass_calls = [0; 3];
+        self.quad_ranges_submitted = false;
     }
     /// Builds the frame's index list from `draws` (`DrawIndexedIndirectArgs`:
     /// index count, instances, first index, base vertex, first instance),
@@ -839,6 +869,7 @@ impl Flat {
         translucent_arena: bool,
         origins: impl Iterator<Item = (u32, [f32; 4])>,
         sorted_page: impl Fn(u32) -> wgpu::Buffer,
+        cache_quads: bool,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) -> bool {
         let phase2 = phase2.filter(|_| self.indirect_execution);
@@ -934,10 +965,26 @@ impl Flat {
         }
         if let Some((capacity, buffer)) = new_indices {
             (self.index_capacity, self.indices) = (capacity, buffer);
+            self.quad_ranges_submitted = false;
         }
         if let Some((capacity, buffer)) = new_calls {
             (self.phase2_call_capacity, self.phase2_calls) = (capacity, buffer);
         }
+        let quad_ranges = self
+            .segments
+            .iter()
+            .find(|(source, ..)| cache_quads && *source == Source::Quads)
+            .map_or(&[][..], |&(_, first, count)| {
+                &self.range_data[first as usize..(first + count) as usize]
+            });
+        let reuse_quads = self.quad_ranges_submitted
+            && !quad_ranges.is_empty()
+            && self.quad_ranges.as_slice() == quad_ranges;
+        if !reuse_quads {
+            self.quad_ranges.clear();
+            self.quad_ranges.extend_from_slice(quad_ranges);
+        }
+        self.quad_ranges_submitted = false;
         uploads.buffer(
             encoder,
             &self.ranges,
@@ -1015,6 +1062,7 @@ impl Flat {
         let mut groups = 0;
         for &(source, first, count) in &self.segments {
             let sorted = match source {
+                Source::Quads if reuse_quads => continue,
                 Source::Quads => None,
                 Source::Seen => continue,
                 Source::Sorted(page) => Some(sorted_page(page)),

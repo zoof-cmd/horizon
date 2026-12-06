@@ -240,9 +240,6 @@ pub struct Settings {
     pub startup_api: crate::graphics::GraphicsApi,
     /// `Monitor.videoModes` of the window's monitor, for the Video page (set by the game).
     pub video_modes: Vec<crate::window::VideoMode>,
-    /// Fullbright is held off: this window plays on another's server (set by the game, not
-    /// saved). The graphics screen hides its row; `extras.fullbright` keeps the choice.
-    pub fullbright_held: bool,
     /// Controller settings (`horizon-controller.txt`, Horizon's own).
     pub controller: crate::gamepad::PadSettings,
     /// Horizon's optional extras (`horizon-extras.txt`), all off by default.
@@ -257,6 +254,15 @@ pub struct Settings {
     /// The name of the Horizon shader pack the renderer has loaded, from its manifest (set by
     /// the game, not saved): `shader_packs` holds no titles until its page was opened.
     pub running_pack: Option<String>,
+    /// True when the built-in hidden `meridian_bedrock_hud` mod is active, exposing its HUD
+    /// toggles directly inside Video Settings (not persisted in `options.txt`).
+    pub bedrock_hud_available: bool,
+    /// Mirrors `meridian_bedrock_hud`'s `coordinates` setting while Options is open.
+    pub bedrock_hud_coordinates: bool,
+    /// Mirrors `meridian_bedrock_hud`'s `paper_doll` setting while Options is open.
+    pub bedrock_hud_paper_doll: bool,
+    /// Mirrors `meridian_bedrock_hud`'s `chat_layout` setting while Options is open.
+    pub bedrock_hud_chat_layout: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -337,13 +343,16 @@ impl Default for Settings {
             horizon: Default::default(),
             startup_api: Default::default(),
             video_modes: Vec::new(),
-            fullbright_held: false,
             controller: Default::default(),
             extras: Default::default(),
             mods: Default::default(),
             shader_packs: Vec::new(),
             shader_options: None,
             running_pack: None,
+            bedrock_hud_available: false,
+            bedrock_hud_coordinates: true,
+            bedrock_hud_paper_doll: false,
+            bedrock_hud_chat_layout: true,
         }
     }
 }
@@ -398,6 +407,16 @@ impl Settings {
         crate::gamepad::store::loaded();
     }
     pub fn load(path: &Path) -> Self {
+        // A phone's first run: none of the settings files exists yet, so it gets the phone
+        // defaults (`phone_defaults`); a saved choice is never replaced.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let first_phone_run = path.parent().is_some_and(|dir| {
+            crate::phone_defaults::is_fresh(
+                path.exists(),
+                dir.join(crate::graphics::FILE).exists(),
+                dir.join(crate::extras::FILE).exists(),
+            )
+        });
         let mut horizon = path
             .parent()
             .map(crate::graphics::Graphics::load)
@@ -456,6 +475,10 @@ impl Settings {
                 ..Self::default()
             },
         };
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if first_phone_run {
+            crate::phone_defaults::apply_for_this_device(&mut settings);
+        }
         // Horizon's own key bindings live in horizon-extras.txt, not in options.txt.
         let emote = settings.extras.emote_key.clone();
         settings.keys.set("key.emote", &emote);
@@ -590,13 +613,16 @@ impl Settings {
                 _ => crate::graphics::GraphicsApi::Auto,
             },
             video_modes: Vec::new(),
-            fullbright_held: false,
             controller: Default::default(),
             extras: Default::default(),
             mods: Default::default(),
             shader_packs: Vec::new(),
             shader_options: None,
             running_pack: None,
+            bedrock_hud_available: false,
+            bedrock_hud_coordinates: true,
+            bedrock_hud_paper_doll: false,
+            bedrock_hud_chat_layout: true,
             auto_jump: f.bool("autoJump"),
             language: f.string("lang"),
             force_unicode: f.bool("forceUnicodeFont"),

@@ -25,7 +25,10 @@ mod worker;
 
 pub use check::{check, missing_extras, STAMP};
 pub use files::clone_or_copy;
-pub use sounds::{add_assets, fonts, languages, packs, panorama, sounds, BUILT_IN_PACKS};
+pub use sounds::{
+    add_assets, fonts, includes_index_asset, languages, later_asset, packs, panorama, sounds,
+    BUILT_IN_PACKS,
+};
 
 use pyjson::Value;
 use sha2::Digest;
@@ -48,6 +51,9 @@ const STAGES: u32 = 19;
 /// jar, so the client jar is the server side; the sides still compile and run separately).
 const SERVER_SIDE: usize = 0;
 const CLIENT_SIDE: usize = 1;
+/// The `worker` of an exporter that gets a JVM of its own: it changes vanilla's registries
+/// (data components, not just tags), so a worker's next task would see them.
+const OWN_JVM: usize = 3;
 
 /// The manifest's `schema`: the prepared files' layout, which the launcher compares.
 pub const SCHEMA: i64 = 7;
@@ -529,11 +535,7 @@ impl Run<'_> {
         } else {
             "server"
         });
-        if !matches!(
-            main,
-            "VanillaCommandParseOracle" | "VanillaCreativeTabsExporter"
-        ) && std::env::var_os("HORIZON_PREPARE_ISOLATED").is_none()
-        {
+        if worker != OWN_JVM && std::env::var_os("HORIZON_PREPARE_ISOLATED").is_none() {
             let name = ["server", "client", "server-blocks"][worker];
             let mut worker = self.workers[worker].lock().unwrap();
             if worker.is_none() {
@@ -603,7 +605,7 @@ impl Run<'_> {
 
 /// Prepares the resources; returns their folder (`resources_dir`).
 pub fn prepare(options: &Options, log: Log) -> Result<PathBuf, String> {
-    prepare_impl(options, log, &|_| {}, false)
+    prepare_impl(options, log, &|_| {}, Mode::Prepare, None)
 }
 
 /// `prepare`, telling `progress` the fraction done as each stage begins, and 1 at the end.
@@ -612,21 +614,59 @@ pub fn prepare_with_progress(
     log: Log,
     progress: Progress,
 ) -> Result<PathBuf, String> {
-    prepare_impl(options, log, progress, false)
+    prepare_impl(options, log, progress, Mode::Prepare, None)
 }
 
 /// Release build tool: compile and link-check only Horizon's original exporter classes.
 pub fn compile_exporters(options: &Options, log: Log) -> Result<PathBuf, String> {
-    prepare_impl(options, log, &|_| {}, true)
+    prepare_impl(options, log, &|_| {}, Mode::Compile, None)
+}
+
+/// Prepare with an explicitly supplied Java launcher, such as the executable installed by Android.
+pub fn prepare_with_java(
+    options: &Options,
+    log: Log,
+    progress: Progress,
+    jdk: java::Jdk,
+) -> Result<PathBuf, String> {
+    prepare_impl(options, log, progress, Mode::Prepare, Some(jdk))
+}
+
+/// Prepares a playable install without producing development inventories. The caller supplies
+/// the verified game files and the asset index up front. Independent exporters can run while
+/// the launcher fetches the index's objects; only importing those objects waits for the download.
+pub fn prepare_for_launcher(
+    options: &Options,
+    log: Log,
+    progress: Progress,
+    jdk: Option<java::Jdk>,
+    finish_assets: impl FnOnce() -> Result<std::collections::HashSet<PathBuf>, String> + Send,
+) -> Result<PathBuf, String> {
+    prepare_impl(
+        options,
+        log,
+        progress,
+        Mode::Launcher(Box::new(finish_assets)),
+        jdk,
+    )
+}
+
+enum Mode<'a> {
+    Prepare,
+    Compile,
+    Launcher(pool::Lane<'a, std::collections::HashSet<PathBuf>>),
 }
 
 fn prepare_impl(
     options: &Options,
     log: Log,
     progress: Progress,
-    compile_only: bool,
+    mode: Mode<'_>,
+    jdk: Option<java::Jdk>,
 ) -> Result<PathBuf, String> {
     let started = Instant::now();
+    let compile_only = matches!(mode, Mode::Compile);
+    let launcher = matches!(mode, Mode::Launcher(_));
     let root = &std::path::absolute(&options.root)
         .map_err(|e| format!("{}: {e}", options.root.display()))?;
     let lock = artifacts::Lock::read(root)?;
@@ -635,16 +675,29 @@ fn prepare_impl(
     homes.extend(java::minecraft_runtimes(
         &artifacts::game_files(options.minecraft_dir.as_deref(), &lock.version).runtimes,
     ));
-    let jdk = java::find_runtime(lock.java_major, &homes)?;
+    let jdk = match jdk {
+        Some(jdk) => jdk,
+        None => java::find_runtime(lock.java_major, &homes)?,
+    };
     // The import and the exporters' scratch files.
     let _local_lock = hold_lock(&root.join(".local"), log)?;
     let reused = if options.import {
-        artifacts::reuse_verified(root, log)?
+        artifacts::reuse_verified(root, !launcher, log)?
     } else {
         None
     };
     let (found, client_libraries) = match reused {
         Some(checked) => checked,
+        None if launcher && options.import => artifacts::import_checked(
+            root,
+            &lock,
+            options.minecraft_dir.as_deref(),
+            &options.inputs,
+            options.server_jar.as_deref(),
+            false,
+            options.server_jar.is_none(),
+            log,
+        )?,
         None => {
             if options.import {
                 artifacts::import(
@@ -677,9 +730,14 @@ fn prepare_impl(
     };
     let manifest_path = resources.join("horizon-resources.json");
     let oracle = root.join(PARITY).join("VanillaHeightmapOracle.java");
-    let jar_hashes = pool::map(&[&found.jars["client"], &found.jars["server"]], |jar| {
-        digest(jar, "sha256")
-    })?;
+    let jar_hashes = if found.jars["client"] == found.jars["server"] {
+        let hash = digest(&found.jars["client"], "sha256")?;
+        vec![hash.clone(), hash]
+    } else {
+        pool::map(&[&found.jars["client"], &found.jars["server"]], |jar| {
+            digest(jar, "sha256")
+        })?
+    };
     let origin = Value::Object(vec![
         ("minecraft".into(), Value::Str(lock.version.clone())),
         ("client_sha256".into(), Value::Str(jar_hashes[0].clone())),
@@ -733,7 +791,11 @@ fn prepare_impl(
             // Not current until this preparation finishes: --check says so meanwhile, and
             // after a failure.
             check::remove_stamp(&resources)?;
-            steps(&run, &lock, &oracle, minecraft)?;
+            let finish_assets = match mode {
+                Mode::Launcher(finish) => Some(finish),
+                _ => None,
+            };
+            steps(&run, &lock, &oracle, minecraft, finish_assets)?;
             check::write_stamp(&resources)?;
             Ok(resources)
         });
@@ -776,10 +838,10 @@ type Entries = Vec<(&'static str, Value)>;
 
 /// The exporters, the data generator and the asset copy, on four lanes (five with the split
 /// below) that run at once unless `pool::jobs` is 1:
-/// the server exporter JVM's steps in a fixed order (they share its state), the client
-/// exporter JVM's then the command registries' JVM, the data generator's then the creative
-/// inventory's, and the copying, which needs no Java. At most three JVMs run at a time, four
-/// with the split below.
+/// the server exporter JVM's steps in a fixed order (they share its state), the creative
+/// inventory last, the client exporter JVM's then the command registries' JVM (with the split
+/// below, the second server JVM's last task instead), the data generator's, and the copying,
+/// which needs no Java. At most three JVMs run at a time, four with the split below.
 /// From this many processors (`pool::jobs`) the generator's block behaviour gets its own
 /// server JVM.
 /// It pays a second Bootstrap and ~400 MB, which only pays off when the other lanes leave cores
@@ -791,6 +853,7 @@ fn steps(
     lock: &artifacts::Lock,
     oracle: &Path,
     minecraft: Option<&Path>,
+    finish_assets: Option<pool::Lane<'_, std::collections::HashSet<PathBuf>>>,
 ) -> Result<(), String> {
     let root = &run.resources;
     let repo = &run.root;
@@ -800,7 +863,7 @@ fn steps(
     run.stage();
     let block_tags = "data/minecraft/tags/block/";
     let tags = json_resources(&mut open_zip(&run.server)?, block_tags)?;
-    if tags != json_resources(&mut open_zip(&run.client)?, block_tags)? {
+    if run.server != run.client && tags != json_resources(&mut open_zip(&run.client)?, block_tags)? {
         return Err("Reference block tags disagree".into());
     }
     write_json(&root.join("block-tags.json"), &tags)?;
@@ -883,6 +946,34 @@ fn steps(
     };
     let single = &single;
 
+    // Vanilla's built-in registries for in-game command parsing (mob effects, data component
+    // types, dialogs, block entity and tag members). Like the creative inventory it installs data
+    // components: a worker's last task, or a JVM of its own.
+    let command_registries = |worker: usize| -> Result<(), String> {
+        let command_registries = root.join("command-registries.json");
+        run.stage();
+        if !(run.previous("command_registries_exporters_sha256") == Some(&command_sources)
+            && reusable_export(&command_registries)
+            && run.same("server_sha256"))
+        {
+            let export = run.local.join("command-registries");
+            run.export_on(
+                SERVER_SIDE,
+                worker,
+                "command registries",
+                server_cp,
+                &export.join("classes"),
+                &["VanillaCommandParseOracle"],
+                "1G",
+                &["registries".into(), arg(&export)],
+                &root.join("command-registries-export.log"),
+            )?;
+            copy(&export.join("registries.json"), &command_registries)?;
+        }
+        Ok(())
+    };
+    let command_registries = &command_registries;
+
     // The server exporter JVM, in the order these steps always ran.
     let server: pool::Lane<Entries> = Box::new(|| {
         // Every block state and its facts.
@@ -948,14 +1039,18 @@ fn steps(
             let export = run.local.join("horizon-client-health");
             mkdir(&export)?;
             let mut server = open_zip(&run.server)?;
-            let mut client = open_zip(&run.client)?;
+            let mut client = (run.server != run.client)
+                .then(|| open_zip(&run.client))
+                .transpose()?;
             for (file, prefix) in [
                 ("types.json", "data/minecraft/damage_type/"),
                 ("tags.json", "data/minecraft/tags/damage_type/"),
             ] {
                 let resources = json_resources(&mut server, prefix)?;
-                if resources != json_resources(&mut client, prefix)? {
-                    return Err("Reference damage resources disagree".into());
+                if let Some(client) = &mut client {
+                    if resources != json_resources(client, prefix)? {
+                        return Err("Reference damage resources disagree".into());
+                    }
                 }
                 write_json(&export.join(file), &resources)?;
             }
@@ -1083,8 +1178,25 @@ fn steps(
         if !split_blocks {
             worldgen_blocks(run, 0)?;
         }
+        // The creative inventory (creative-inventory.json): every tab built by vanilla's
+        // CreativeModeTabs over the vanilla data pack's registries, with the search
+        // tab's tooltip lines and tags. It installs data components, so it is this JVM's last
+        // task: a JVM of its own would pay another Bootstrap (~50 s on a phone).
+        run.stage();
+        let creative = single(
+            "the creative inventory",
+            "creative-inventory.json",
+            &["VanillaCreativeTabsExporter.java", "ParityData.java"],
+            "creative_exporters_sha256",
+            "server_sha256",
+            "creative-inventory/classes",
+            "2G",
+            &[],
+            "creative-export.log",
+        )?;
         run.close_worker(0);
         Ok(vec![
+            ("creative_exporters_sha256", creative),
             ("gameplay_exporters_sha256", gameplay),
             ("entity_types_exporters_sha256", entity_types),
             ("behaviour_exporters_sha256", behaviour),
@@ -1092,7 +1204,7 @@ fn steps(
         ])
     });
 
-    // The client exporter JVM, then the command registries' own.
+    // The client exporter JVM, then (without the split) the command registries' own.
     let client: pool::Lane<Entries> = Box::new(|| {
         // Block state to model bindings, from the client.
         let model_states = root.join("model-states.json");
@@ -1140,27 +1252,8 @@ fn steps(
             "mob-data-export.log",
         )?;
         run.close_worker(1);
-
-        // Vanilla's built-in registries for in-game command parsing (mob effects,
-        // data component types, dialogs, block entity and tag members).
-        let command_registries = root.join("command-registries.json");
-        run.stage();
-        if !(run.previous("command_registries_exporters_sha256") == Some(&command_sources)
-            && reusable_export(&command_registries)
-            && run.same("server_sha256"))
-        {
-            let export = run.local.join("command-registries");
-            run.export(
-                SERVER_SIDE,
-                "command registries",
-                server_cp,
-                &export.join("classes"),
-                &["VanillaCommandParseOracle"],
-                "1G",
-                &["registries".into(), arg(&export)],
-                &root.join("command-registries-export.log"),
-            )?;
-            copy(&export.join("registries.json"), &command_registries)?;
+        if !split_blocks {
+            command_registries(OWN_JVM)?;
         }
         Ok(vec![
             ("entity_model_exporters_sha256", entity_models),
@@ -1168,7 +1261,7 @@ fn steps(
         ])
     });
 
-    // The data generator's JVM, then the creative inventory's.
+    // The data generator's JVM.
     let reports: pool::Lane<Entries> = Box::new(|| {
         run.stage();
         if datagen_reports_missing(root) || !run.same("server_sha256") {
@@ -1219,22 +1312,7 @@ fn steps(
             }
         }
 
-        // The creative inventory (creative-inventory.json): every tab built by vanilla's
-        // CreativeModeTabs over the vanilla data pack's registries, with the search
-        // tab's tooltip lines and tags.
-        run.stage();
-        let creative = single(
-            "the creative inventory",
-            "creative-inventory.json",
-            &["VanillaCreativeTabsExporter.java", "ParityData.java"],
-            "creative_exporters_sha256",
-            "server_sha256",
-            "creative-inventory/classes",
-            "2G",
-            &[],
-            "creative-export.log",
-        )?;
-        Ok(vec![("creative_exporters_sha256", creative)])
+        Ok(Vec::new())
     });
 
     // The playable client needs every client asset (textures, models, fonts, GUI)
@@ -1246,12 +1324,21 @@ fn steps(
         let started = Instant::now();
         let mut indexed = sounds::Assets::load(repo, Some(root), minecraft, &run.inputs, run.log);
         let (version, count) = extract_client_resources(&run.client, root, indexed.as_mut().ok())?;
-        sounds::optional_imports(indexed.as_mut().map_err(|e| e.as_str()), run.log);
+        if finish_assets.is_none() {
+            sounds::optional_imports(indexed.as_mut().map_err(|e| e.as_str()), run.log);
+        }
         (run.log)(&format!(
             "Copied the client's assets and data{}",
             took(started)
         ));
         worldgen_bundles(run)?;
+        if let Some(finish) = finish_assets {
+            (run.log)("Waiting for game asset downloads");
+            let verified = finish()?;
+            let mut indexed = indexed?;
+            indexed.mark_verified(verified);
+            indexed.copy_all(run.log)?;
+        }
         Ok(vec![
             (
                 "data_version",
@@ -1270,6 +1357,7 @@ fn steps(
         // time) runs on a second server JVM beside the first; it pays its own Bootstrap.
         lanes.push(Box::new(|| {
             worldgen_blocks(run, 2)?;
+            command_registries(2)?;
             run.close_worker(2);
             Ok(Vec::new())
         }));
@@ -1510,7 +1598,10 @@ fn worldgen_bundles(run: &Run) -> Result<(), String> {
     mkdir(&out)?;
     // Structure templates: gzip NBT files under structure/<namespace>/<path>.nbt.
     let prefix = "data/minecraft/structure/";
-    let (server, client) = (open_zip(&run.server)?, open_zip(&run.client)?);
+    let server = open_zip(&run.server)?;
+    let client = (run.server != run.client)
+        .then(|| open_zip(&run.client))
+        .transpose()?;
     // zip_names gives each name once.
     let templates: Vec<String> = zip_names(&server)?
         .into_iter()
@@ -1524,9 +1615,11 @@ fn worldgen_bundles(run: &Run) -> Result<(), String> {
     pool::map(&WORLDGEN_BUNDLES, |(name, path)| {
         let prefix = format!("data/minecraft/{path}/");
         let resources = json_resources(&mut server.clone(), &prefix)?;
-        if resources.as_object().is_none_or(<[_]>::is_empty)
-            || resources != json_resources(&mut client.clone(), &prefix)?
-        {
+        let mismatch = match &client {
+            Some(client) => resources != json_resources(&mut client.clone(), &prefix)?,
+            None => false,
+        };
+        if resources.as_object().is_none_or(<[_]>::is_empty) || mismatch {
             return Err(format!("Reference worldgen resources disagree: {path}"));
         }
         write_text(

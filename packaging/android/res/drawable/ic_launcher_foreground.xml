@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Armorizon: an "A" whose crossbar runs past the legs as a horizon line. Shape carries
+         the meaning, not colour: the A and the bar read separately in greyscale. -->
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M54,24 L82,78 L26,78 Z M54,46 L42.5,78 L65.5,78 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="26"
+                android:startY="24"
+                android:endX="82"
+                android:endY="78">
+                <item android:offset="0.0" android:color="#FFB98BFF" />
+                <item android:offset="0.55" android:color="#FFA575F6" />
+                <item android:offset="1.0" android:color="#FF7C4FE0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#FFF4F2F8"
+        android:pathData="M27,59 H81 A3.5,3.5 0 0 1 81,66 H27 A3.5,3.5 0 0 1 27,59 Z" />
+</vector>

@@ -71,6 +71,25 @@ pub(super) struct Pads {
     devices: hardware::Devices,
     /// The virtual pad of `horizon-ctl pad`.
     injected: PadState,
+    /// Armorizon: the on-screen touch controls, a phone's built-in pad (fed by
+    /// `window_handler`'s touch routing, read with Android's gamepads in `read`).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(super) touch: horizon_client_render::touch::TouchControls,
+    /// Armorizon: where the last world touch aimed, kept until its press is let go (`touch_world`).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(super) touch_aim: Option<[f32; 2]>,
+    /// Armorizon: the tick a world hold's use began, so it fires once (`touch_world`).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(super) touch_use_since: Option<u64>,
+    /// Armorizon: the shield is up because the player crouches with one (`touch_world`).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(super) touch_shield: bool,
+    /// Armorizon: the gyroscope is being listened to (`touch_gyro`).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(super) touch_gyro_on: bool,
+    /// Armorizon: this phone has no gyroscope; not asked again until the setting changes.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(super) touch_gyro_missing: bool,
     /// The virtual pad was in use at the last poll.
     virtual_input: bool,
     /// Buttons a `pad ... tap` releases at the next poll.
@@ -222,6 +241,22 @@ mod hardware {
 
     impl Pads {
         pub(super) fn read(&mut self) -> PadState {
+            // Armorizon: on phones the touch controls and Android's gamepads are the pads.
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                // Another device took over: nothing the hidden touch controls held keeps firing.
+                if horizon_client_render::android_runtime::active_input()
+                    != horizon_client_render::android_gamepad::InputMode::Touch
+                {
+                    self.touch.clear();
+                }
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            return self
+                .touch
+                .poll_state()
+                .merge(&horizon_client_render::android_runtime::pad_state());
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             PadState::default()
         }
         pub(in crate::game) fn release_hardware(&mut self) {}
@@ -277,7 +312,20 @@ mod hardware {
         pub(super) fn pad_output_off(&mut self) {}
         pub(super) fn pad_output_frame(&mut self) {}
         pub(in crate::game) fn pad_close_output(&mut self) {}
-        pub(super) fn pad_vibrate(&mut self, _: Rumble, _: Pulse) {}
+        /// Armorizon: on a phone the phone itself buzzes, as the shape of the rumble goes.
+        // ponytail: with a gamepad playing, nothing buzzes; a pad's own motors would be
+        // Starling's `vibratePad`, to add when someone asks for controller rumble on Android.
+        pub(super) fn pad_vibrate(&mut self, rumble: Rumble, _: Pulse) {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            if horizon_client_render::android_runtime::active_input()
+                != horizon_client_render::android_gamepad::InputMode::Controller
+            {
+                let steps = horizon_client::gamepad::phone_steps(&rumble.shape());
+                horizon_client_render::android_runtime::vibrate(&steps);
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let _ = rumble;
+        }
         pub(super) fn pad_devices_status(&self) -> Value {
             json!({ "backend": false, "controllers": [] })
         }
@@ -285,6 +333,14 @@ mod hardware {
 }
 
 impl Pads {
+    pub(super) fn new() -> Self {
+        Self {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            touch: horizon_client_render::touch::TouchControls::with_saved_layout(),
+            ..Self::default()
+        }
+    }
+
     /// The digital buttons the person's pad changed since the last poll.
     pub(super) fn hardware_edges(&mut self, hardware: PadState) -> Vec<(Button, bool)> {
         let edges = Button::ALL
@@ -393,6 +449,12 @@ impl Game<'_> {
 
     /// Once per loop iteration: read the pads and act on button changes.
     pub(super) fn poll_pads(&mut self, event_loop: &dyn EventLoopCtl) {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        self.touch_gyro();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.pad.touch.editing() {
+            return;
+        }
         self.pad.virtual_input = self.pad.injected != PadState::default();
         let context = self.pad_context();
         if let Some(old) = self.pad.context.filter(|old| *old != context) {
@@ -404,8 +466,11 @@ impl Game<'_> {
         self.pad.context = Some(context);
         // A registered input source drives in the pad modules' place: they read no pad and act on
         // nothing, as when controllers are off, so a pad's events can't disagree with what the
-        // source answers.
-        if !self.settings.controller.enabled || self.input_source.is_some() {
+        // source answers. On phones the touch controls are the built-in input: they don't switch
+        // off with pads.
+        if (!self.settings.controller.enabled && !cfg!(any(target_os = "android", target_os = "ios")))
+            || self.input_source.is_some()
+        {
             self.pad_output_off();
             self.pad_cancel_inputs(event_loop);
             // The radial menu closed with the pad: its overlay fades out, as for a cancel.
@@ -473,6 +538,9 @@ impl Game<'_> {
             }
             return;
         }
+        // Armorizon: world taps and holds act where the finger is.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        self.touch_world(&mut state);
         let activity = self.pad.activity.observe(&state, &self.settings.controller);
         for (i, (stick, deadzone)) in [
             (&mut state.left, self.settings.controller.move_deadzone),
@@ -544,6 +612,10 @@ impl Game<'_> {
             }
         }
         self.pad_menu_frame(event_loop);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.pad.state.triggers == [0.0; 2] && self.pad.late_releases.is_empty() {
+            self.touch_released();
+        }
     }
 
     fn pad_edge(&mut self, event_loop: &dyn EventLoopCtl, button: Button, down: bool) {
@@ -702,7 +774,7 @@ impl Game<'_> {
 
     /// A bound action: a vanilla mapping acts as its default key or mouse
     /// button, like a rebound keyboard key.
-    fn pad_action(&mut self, action: &str, down: bool) -> Result<()> {
+    pub(super) fn pad_action(&mut self, action: &str, down: bool) -> Result<()> {
         let Some(route) = gamepad::route(action) else {
             log::warn!("Horizon: controller action {action} has no handler");
             return Ok(());
@@ -953,11 +1025,35 @@ impl Game<'_> {
         self.look_turn(yaw / 0.15, pitch / 0.15);
     }
 
+    /// Whether rumbles play: a controller's own switches, except on a phone with no controller
+    /// playing (Armorizon), where the touch page's switch counts.
+    fn rumble_on(&self) -> bool {
+        let settings = &self.settings.controller;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if horizon_client_render::android_runtime::active_input()
+            != horizon_client_render::android_gamepad::InputMode::Controller
+        {
+            // Finding for the device check: what the controller's own gate would have said.
+            static NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log::info!(
+                    "Armorizon: first rumble on a phone: controller.enabled={} pad.in_use={}, \
+                     touch vibration={}",
+                    settings.enabled,
+                    self.pad.in_use,
+                    self.pad.touch.settings.vibration
+                );
+            }
+            return self.pad.touch.settings.vibration;
+        }
+        settings.enabled && settings.vibration && self.pad.in_use
+    }
+
     /// Vibrate the active pad, when vibration is on and the pad is the one
     /// playing (a pad lying idle while the mouse plays stays still).
     pub(super) fn pad_rumble(&mut self, rumble: Rumble) {
         let settings = &self.settings.controller;
-        if !settings.enabled || !settings.vibration || !self.pad.in_use {
+        if !self.rumble_on() {
             return;
         }
         // Bedrock's own switch, off for a player who doesn't want every block to tick. It

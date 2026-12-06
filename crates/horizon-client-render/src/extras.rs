@@ -173,13 +173,15 @@ pub struct Extras {
     /// painted texel of a player's outer layer drawn as a slab
     /// (`horizon_client::mobs::skin_layers`).
     pub three_d_skin_layers: bool,
+    /// Preferred Android display refresh rate in Hz (`0` = System/automatic, `60`, `90`, `120`).
+    pub refresh_rate: u16,
     /// The PvP & HUD page's options (`pvp`).
     pub pvp: crate::pvp::Pvp,
 }
 impl Default for Extras {
     fn default() -> Self {
         Self {
-            pack_browser: false,
+            pack_browser: true,
             pregen: false,
             fullbright: false,
             dynamic_lights: false,
@@ -226,6 +228,7 @@ impl Default for Extras {
             music_off: Vec::new(),
             music_page: false,
             three_d_skin_layers: false,
+            refresh_rate: 0,
             pvp: Default::default(),
         }
     }
@@ -394,6 +397,13 @@ impl Extras {
                 }
                 "musicPage" => e.music_page = flag(e.music_page),
                 SKIN_LAYERS_KEY => e.three_d_skin_layers = flag(e.three_d_skin_layers),
+                "refreshRate" => {
+                    if let Ok(hz) = value.parse::<u16>()
+                        && matches!(hz, 0 | 60 | 90 | 120)
+                    {
+                        e.refresh_rate = hz;
+                    }
+                }
                 key => {
                     e.pvp.parse_line(key, value);
                 }
@@ -458,6 +468,9 @@ impl Extras {
         );
         text.push_str(&format!("{EMOTE_KEY}:{}\n", self.emote_key));
         text.push_str(&format!("{FULLBRIGHT_KEY}:{}\n", self.fullbright_key));
+        if self.refresh_rate > 0 {
+            text.push_str(&format!("refreshRate:{}\n", self.refresh_rate));
+        }
         self.pvp.serialize(&mut text);
         text
     }

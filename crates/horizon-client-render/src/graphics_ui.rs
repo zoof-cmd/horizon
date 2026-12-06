@@ -8,8 +8,9 @@ use crate::{
     gfx::EffectiveOutput,
     graphics::{
         EntityCullingMode, FarDetail, FrameGeneration, GpuCullingMode, GraphicsApi, HdrLook,
-        HdrMode, HdrSetup as Setup, LeafCullingMode, Overlay, Pacing, ParallelTickMode,
-        ParticleCullingMode, PresentMode, Preset, RayTracingMode, Upscaling,
+        HdrMode, HdrSetup as Setup, LeafCullingMode, MAX_RESOLUTION_SCALE, MIN_RESOLUTION_SCALE,
+        Overlay, Pacing, ParallelTickMode, ParticleCullingMode, PresentMode, Preset, RayTracingMode,
+        Upscaling,
     },
     graphics_style::Cost,
     lang,
@@ -157,6 +158,9 @@ pub enum H {
     ShaderPacks,
     GraphicsApi,
     TranslucentBatching,
+    ShowCoordinates,
+    ShowPaperDoll,
+    BedrockChat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,6 +291,21 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Opt::FovEffects,
                             None,
                             "How much speed, sprinting and status effects change the field of view.",
+                        ),
+                        h(
+                            H::ShowCoordinates,
+                            None,
+                            "Show your current position in the top-left corner.",
+                        ),
+                        h(
+                            H::ShowPaperDoll,
+                            None,
+                            "Shows your character in the top-left corner while moving or using items.",
+                        ),
+                        h(
+                            H::BedrockChat,
+                            None,
+                            "Uses the Bedrock-style chat screen and moves chat up. Off keeps vanilla chat.",
                         ),
                     ],
                 ),
@@ -841,6 +860,9 @@ fn labelled_percent(caption: &str, percent: u32) -> Text {
 
 /// Peak Brightness's slider: Auto, then each step of the peak's scale.
 const PEAK_POSITIONS: u32 = crate::graphics::PEAK_STEPS + 1;
+const RESOLUTION_SCALE_STEP: u32 = 5;
+const RESOLUTION_SCALE_RANGE: u32 = MAX_RESOLUTION_SCALE - MIN_RESOLUTION_SCALE;
+const RESOLUTION_SCALE_STEPS: u32 = RESOLUTION_SCALE_RANGE / RESOLUTION_SCALE_STEP;
 
 impl H {
     fn slider(self, s: &Settings) -> Option<f32> {
@@ -863,7 +885,10 @@ impl H {
                 Some(i as f32 / (LOD_STEPS.len() - 1) as f32)
             }
             H::Workers => Some(g.workers as f32 / max_workers() as f32),
-            H::ResolutionScale => Some((g.resolution_scale as f32 - 50.0) / 150.0),
+            H::ResolutionScale => Some(
+                (g.resolution_scale as f32 - MIN_RESOLUTION_SCALE as f32)
+                    / RESOLUTION_SCALE_RANGE as f32,
+            ),
             H::TargetFps => Some((g.target_fps as f32 - 30.0) / 210.0),
             H::UpscalingSharpness => Some(g.upscaling_sharpness as f32 / 100.0),
             // Auto, then 10..480 by 10.
@@ -885,7 +910,7 @@ impl H {
             H::EntityCullingPrecheck => Some(32),
             H::UploadBudget => Some((UPLOAD_STEPS.len() - 1) as u32),
             H::Workers => Some(max_workers()),
-            H::ResolutionScale => Some(30),
+            H::ResolutionScale => Some(RESOLUTION_SCALE_STEPS),
             H::TargetFps => Some(42),
             H::UpscalingSharpness => Some(20),
             H::HdrPaperWhite | H::HdrUiBrightness => Some(crate::graphics::NITS_STEPS),
@@ -1049,6 +1074,9 @@ impl H {
                     Overlay::Graph => "FPS and Graph",
                 },
             ),
+            H::ShowCoordinates => labelled("Show Coordinates", on_off(s.bedrock_hud_coordinates)),
+            H::ShowPaperDoll => labelled("Show Paper Doll", on_off(s.bedrock_hud_paper_doll)),
+            H::BedrockChat => labelled("Bedrock Chat", on_off(s.bedrock_hud_chat_layout)),
         }
     }
     fn set_slider(self, s: &mut Settings, v: f32) {
@@ -1064,7 +1092,10 @@ impl H {
                 g.lod_distance = LOD_STEPS[(v * (LOD_STEPS.len() - 1) as f32).round() as usize]
             }
             H::Workers => g.workers = (v * max_workers() as f32).round() as u32,
-            H::ResolutionScale => g.resolution_scale = (50.0 + (v * 30.0).round() * 5.0) as u32,
+            H::ResolutionScale => {
+                let step = (v.clamp(0.0, 1.0) * RESOLUTION_SCALE_STEPS as f32).round() as u32;
+                g.resolution_scale = MIN_RESOLUTION_SCALE + step * RESOLUTION_SCALE_STEP;
+            }
             H::TargetFps => g.target_fps = (30.0 + (v * 42.0).round() * 5.0) as u32,
             H::UpscalingSharpness => g.upscaling_sharpness = (v * 20.0).round() as u32 * 5,
             H::HdrPaperWhite => g.hdr_paper_white = crate::graphics::nits_at(v),
@@ -1194,6 +1225,9 @@ impl H {
                     back,
                 )
             }
+            H::ShowCoordinates => s.bedrock_hud_coordinates = !s.bedrock_hud_coordinates,
+            H::ShowPaperDoll => s.bedrock_hud_paper_doll = !s.bedrock_hud_paper_doll,
+            H::BedrockChat => s.bedrock_hud_chat_layout = !s.bedrock_hud_chat_layout,
             _ => {}
         }
     }
@@ -1321,6 +1355,9 @@ impl Item {
             Item::Horizon(H::TranslucentBatching) => {
                 g.translucent_batching && crate::graphics::translucent_batching_offered()
             }
+            Item::Horizon(H::ShowCoordinates) => s.bedrock_hud_coordinates,
+            Item::Horizon(H::ShowPaperDoll) => s.bedrock_hud_paper_doll,
+            Item::Horizon(H::BedrockChat) => s.bedrock_hud_chat_layout,
             Item::Vanilla(Opt::Vsync) => s.vsync,
             Item::Extra(e) => return e.switch(&s.extras),
             Item::Vanilla(Opt::Fullscreen) => s.fullscreen,
@@ -1402,6 +1439,9 @@ impl Item {
                         | H::RayTracing
                         | H::GraphicsApi
                         | H::TranslucentBatching
+                        | H::ShowCoordinates
+                        | H::ShowPaperDoll
+                        | H::BedrockChat
                 )
                 | Item::Vanilla(
                     Opt::GuiScale
@@ -1449,7 +1489,9 @@ impl Item {
 fn shown(item: Item, s: &Settings) -> bool {
     match item {
         Item::Horizon(H::Upscaling) => s.horizon.taa,
-        Item::Extra(crate::extras::Item::Fullbright) => !s.fullbright_held,
+        Item::Horizon(H::ShowCoordinates | H::ShowPaperDoll | H::BedrockChat) => {
+            s.bedrock_hud_available
+        }
         _ => true,
     }
 }
@@ -1539,7 +1581,12 @@ fn read(s: &Settings) -> impl std::fmt::Debug + '_ {
         &s.language,
         s.force_unicode,
     );
-    (&s.horizon, &s.extras, distances, frames, picture, window)
+    (&s.horizon, &s.extras, distances, frames, picture, window, (
+        s.bedrock_hud_available,
+        s.bedrock_hud_coordinates,
+        s.bedrock_hud_paper_doll,
+        s.bedrock_hud_chat_layout,
+    ))
 }
 
 /// Horizon's graphics screen on the settings shell (`settings_shell`): its pages and rows from
@@ -1673,6 +1720,9 @@ impl Screen for GraphicsScreen {
         s.extras.fullbright = b.extras.fullbright;
         s.extras.dynamic_lights = b.extras.dynamic_lights;
         s.extras.hide_block_particles = b.extras.hide_block_particles;
+        s.bedrock_hud_coordinates = b.bedrock_hud_coordinates;
+        s.bedrock_hud_paper_doll = b.bedrock_hud_paper_doll;
+        s.bedrock_hud_chat_layout = b.bedrock_hud_chat_layout;
         s.attack_indicator = b.attack_indicator;
         s.autosave_indicator = b.autosave_indicator;
         s.clouds = b.clouds.clone();
@@ -1815,11 +1865,22 @@ mod tests {
             );
             ui.listed(s, SIZE)
         };
-        // Upscaling shows only with TAA, off by default.
+        // Upscaling shows only with TAA, off by default; Bedrock HUD rows only when active.
         let on = |page| -> Vec<(Page, Item)> {
             items()
                 .into_iter()
-                .filter(|(p, i)| *p == page && *i != Item::Horizon(H::Upscaling))
+                .filter(|(p, i)| {
+                    *p == page
+                        && !matches!(
+                            i,
+                            Item::Horizon(
+                                H::Upscaling
+                                    | H::ShowCoordinates
+                                    | H::ShowPaperDoll
+                                    | H::BedrockChat
+                            )
+                        )
+                })
                 .collect()
         };
         assert_eq!(settings(&mut ui, &s), on(Page::General));
@@ -2186,31 +2247,6 @@ mod tests {
         assert_eq!(key(&mut ui, &mut s, K::Escape), [Output::Done]);
     }
 
-    /// On another's server Fullbright's row is gone and the screen draws again; its choice is
-    /// kept for the next world that allows it (#3823).
-    #[test]
-    fn fullbright_row_is_hidden_while_held_and_keeps_its_choice() {
-        let mut s = Settings::default();
-        s.extras.fullbright = true;
-        let screen = GraphicsScreen::default();
-        let listed = |s: &Settings, item| {
-            let sheets = screen.sheets(s);
-            let groups = sheets.into_iter().flat_map(|sheet| sheet.groups);
-            groups.flat_map(|group| group.rows).any(|r| r.id == item)
-        };
-        let fullbright = Item::Extra(crate::extras::Item::Fullbright);
-        let lights = Item::Extra(crate::extras::Item::DynamicLights);
-        assert!(listed(&s, fullbright));
-        let free = screen.stamp(&s);
-        s.fullbright_held = true;
-        assert!(!listed(&s, fullbright));
-        assert!(listed(&s, lights));
-        assert_ne!(screen.stamp(&s), free);
-        assert!(s.extras.fullbright);
-        s.fullbright_held = false;
-        assert!(listed(&s, fullbright));
-    }
-
     /// The strip says what a row does, what its chosen value does where that differs, and why a
     /// greyed row can't be used; the search finds a row by what it does.
     #[test]
@@ -2410,6 +2446,20 @@ mod tests {
         Item::Horizon(H::ScreenshotQuality).cycle(&mut s, true, [854, 480], &NONE);
         assert_eq!(s.horizon.screenshot_quality, 8);
         assert_eq!(s.horizon.preset, Preset::FullPerformance);
+    }
+
+    #[test]
+    fn resolution_scale_slider_reaches_25_percent_in_five_point_steps() {
+        let mut s = Settings::default();
+        let slider = H::ResolutionScale;
+        let steps = slider.slider_steps().unwrap();
+        assert_eq!(steps, 35);
+        for step in 0..=steps {
+            let position = step as f32 / steps as f32;
+            slider.set_slider(&mut s, position);
+            assert_eq!(s.horizon.resolution_scale, 25 + step * 5);
+            assert!((slider.slider(&s).unwrap() - position).abs() < f32::EPSILON);
+        }
     }
 
     #[test]
@@ -3193,6 +3243,59 @@ mod tests {
                 "{code}"
             );
         }
+    }
+
+    #[test]
+    fn bedrock_hud_toggles_hide_when_unavailable_and_flip_without_touching_preset() {
+        let mut s = Settings::default();
+        s.horizon.preset = Preset::Balanced;
+        let coords = Item::Horizon(H::ShowCoordinates);
+        let doll = Item::Horizon(H::ShowPaperDoll);
+        let chat = Item::Horizon(H::BedrockChat);
+        assert!(!shown(coords, &s));
+        assert!(!shown(doll, &s));
+        assert!(!shown(chat, &s));
+
+        s.bedrock_hud_available = true;
+        assert!(shown(coords, &s));
+        assert!(shown(doll, &s));
+        assert!(shown(chat, &s));
+        assert_eq!(coords.switch(&s), Some(true));
+        assert_eq!(doll.switch(&s), Some(false));
+        assert_eq!(chat.switch(&s), Some(true));
+
+        let mut ui = ui();
+        let coords_rect = row(&mut ui, &s, coords);
+        assert_eq!(
+            press(&mut ui, &mut s, (coords_rect[0] + 4.0, coords_rect[1] + 4.0)),
+            [CLICK, CHANGED]
+        );
+        assert!(!s.bedrock_hud_coordinates);
+        assert_eq!(s.horizon.preset, Preset::Balanced);
+
+        let doll_rect = row(&mut ui, &s, doll);
+        assert_eq!(
+            press(&mut ui, &mut s, (doll_rect[0] + 4.0, doll_rect[1] + 4.0)),
+            [CLICK, CHANGED]
+        );
+        assert!(s.bedrock_hud_paper_doll);
+        assert_eq!(s.horizon.preset, Preset::Balanced);
+
+        let chat_rect = row(&mut ui, &s, chat);
+        assert_eq!(
+            press(&mut ui, &mut s, (chat_rect[0] + 4.0, chat_rect[1] + 4.0)),
+            [CLICK, CHANGED]
+        );
+        assert!(!s.bedrock_hud_chat_layout);
+
+        let undo = Columns::of(SIZE.0, SIZE.1).button(1);
+        assert_eq!(
+            press(&mut ui, &mut s, (undo[0] + 2.0, undo[1] + 2.0)),
+            [CLICK, CHANGED]
+        );
+        assert!(s.bedrock_hud_coordinates);
+        assert!(!s.bedrock_hud_paper_doll);
+        assert!(s.bedrock_hud_chat_layout);
     }
 }
 

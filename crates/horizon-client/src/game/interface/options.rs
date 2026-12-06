@@ -129,13 +129,13 @@ impl Game<'_> {
         self.set_screen(Screen::Options);
         self.options_from_title = from_title;
         let minecart_improvements = self.minecart_improvements();
-        // Restore fullbright when leaving another server.
-        self.hold_fullbright();
+        self.sync_fullbright();
         let ui = &mut self.ui.options;
         ui.open_at(!from_title && self.title.is_none(), page);
         ui.minecart_improvements = minecart_improvements;
         ui.languages = lang::available(&[&self.pack.source]);
         self.refresh_pack_lists();
+        self.refresh_bedrock_hud_settings();
     }
     /// While the resource pack screen is open, `resourcepacks/` is looked at once a second
     /// and the list found again when its packs changed (`PackSelectionScreen.tick`'s
@@ -345,7 +345,7 @@ impl Game<'_> {
             .shortcut(&self.gui.atlas, shortcut, &mut self.clipboard)
     }
     pub(super) fn options_scroll(&mut self, amount: f32) -> Result<()> {
-        if self.pad_stick_scroll() {
+        if self.pad_stick_scroll() || self.is_touch_scrolling() {
             let size = self.gui_size();
             self.ui
                 .options
@@ -373,6 +373,25 @@ impl Game<'_> {
     pub(super) fn options_waiting_for_key(&self) -> bool {
         self.ui.options.selected_key.is_some()
     }
+    /// Text typed on the Options screen. While a key waits for its binding, one letter or digit
+    /// is that key: a phone's keyboard sends text, not key events.
+    pub(super) fn options_type(&mut self, text: &str) {
+        if self.options_waiting_for_key() {
+            let mut chars = text.chars();
+            if let (Some(c), None) = (chars.next(), chars.next())
+                && c.is_ascii_alphanumeric()
+                && let Some(key) = horizon_client::keybinds::key_code(&format!(
+                    "key.keyboard.{}",
+                    c.to_ascii_lowercase()
+                ))
+                && let Err(error) = self.options_key(key, None)
+            {
+                log::warn!("Horizon: binding the typed key {c}: {error}");
+            }
+            return;
+        }
+        self.ui.options.type_text(&self.gui.atlas, text);
+    }
     pub(super) fn options_bind_mouse(&mut self, button: MouseButton) -> Result<()> {
         self.ui.options.modifiers = self.modifiers().bits;
         let events = self.ui.options.bind_mouse(&mut self.settings, button);
@@ -398,6 +417,7 @@ impl Game<'_> {
                     self.apply_settings();
                     self.switch_mods();
                     self.sync_native_switches();
+                    self.sync_bedrock_hud_settings();
                     self.sync_pregen_option();
                     self.sync_agent_control();
                     self.ui.options.agent_status = self.agent_status_lines();
@@ -474,10 +494,17 @@ impl Game<'_> {
                 // Horizon's own Add button: the screen picked a hit, the game
                 // owns the folder it lands in.
                 Event::DownloadPack(i) => {
-                    let dir = super::packs::packs_dir();
                     if let Some(screen) = &mut self.ui.options.pack_screen
                         && let Some(browser) = &mut screen.browser
                     {
+                        let dir = match browser.project_type {
+                            horizon_client::pack_browser::ProjectType::Shader => {
+                                Self::shader_packs_dir()
+                            }
+                            horizon_client::pack_browser::ProjectType::ResourcePack => {
+                                super::packs::packs_dir()
+                            }
+                        };
                         browser.download(i, &dir, horizon_core::VANILLA_VERSION);
                     }
                 }
@@ -623,7 +650,8 @@ impl Game<'_> {
         {
             self.settings.horizon.save(dir);
         }
-        self.hold_fullbright();
+        self.sync_fullbright();
+        let cap = self.active_shader_scale_cap();
         let s = &self.settings;
         if let Some(r) = self.renderer.as_mut() {
             r.set_msaa4x(s.horizon.msaa4x);
@@ -641,7 +669,11 @@ impl Game<'_> {
             if !s.horizon.dynamic_resolution {
                 self.dynamic_resolution.reset();
             }
-            let scale = super::frame_autotune::world_scale(&s.horizon, &self.dynamic_resolution);
+            let scale = super::frame_autotune::world_scale(
+                &s.horizon,
+                &self.dynamic_resolution,
+                cap,
+            );
             super::frame_autotune::apply_world_post(r, &s.horizon, scale);
             r.set_frame_generation(
                 s.horizon.frame_generation != horizon_client::graphics::FrameGeneration::Off,
@@ -845,17 +877,10 @@ impl Game<'_> {
 }
 
 impl Game<'_> {
-    /// Fullbright as this window may draw it (`fullbright_held`): the renderer's flag and the
-    /// graphics screen's row. Each tick (`tick_frame_visuals`) and when settings apply, so
-    /// joining or leaving a server needs no call of its own.
-    pub(super) fn hold_fullbright(&mut self) {
-        let held = fullbright_held(
-            self.remote.as_ref().map(|_| self.integrated.is_some()),
-            self.replay.playing(),
-        );
-        self.settings.fullbright_held = held;
+    /// Copies the Fullbright choice to the renderer; run each tick and when settings apply.
+    pub(super) fn sync_fullbright(&mut self) {
         if let Some(r) = self.renderer.as_mut() {
-            r.fullbright = self.settings.extras.fullbright && !held;
+            r.fullbright = self.settings.extras.fullbright;
         }
     }
     /// The fullbright key (`key.fullbright`), from the game: it toggles the extra the Video
@@ -872,14 +897,6 @@ impl Game<'_> {
         self.set_fullbright(!self.fullbright());
         true
     }
-}
-
-/// Fullbright is held off on another's server, where it would light what the server shows
-/// dark: a connection without this window's integrated server, as a multiplayer server
-/// or a LAN guest has. Single player, a LAN host and Replay Studio keep it.
-/// `connection`: none, or whether it plays on this window's integrated server.
-fn fullbright_held(connection: Option<bool>, studio: bool) -> bool {
-    connection == Some(false) && !studio
 }
 
 /// The named device can be a connected pad that has not driven the game yet.
@@ -1045,23 +1062,6 @@ mod resize_state_tests {
             gui_size: horizon_client::window::GuiSize::new([1280, 960], 100, false).size,
         };
         assert!(!larger_limit.differs_from(&mut last));
-    }
-}
-
-#[cfg(test)]
-mod fullbright_tests {
-    use super::fullbright_held;
-
-    #[test]
-    fn fullbright_is_held_only_on_another_servers_world() {
-        // The title screen, with no connection.
-        assert!(!fullbright_held(None, false));
-        // Single player and a LAN host play their own save; so does a splitscreen seat in P1's.
-        assert!(!fullbright_held(Some(true), false));
-        // A multiplayer server, or another player's world opened to LAN.
-        assert!(fullbright_held(Some(false), false));
-        // Replay Studio plays a recording, not a server.
-        assert!(!fullbright_held(Some(false), true));
     }
 }
 

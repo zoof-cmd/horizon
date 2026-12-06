@@ -1027,8 +1027,9 @@ impl Game<'_> {
             return;
         }
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-        let x_angle = ((cx - self.cursor.0) / 40.0).atan();
-        let y_angle = ((cy - self.cursor.1) / 40.0).atan();
+        let (px, py) = self.follow_cursor((cx, cy));
+        let x_angle = ((cx - px) / 40.0).atan();
+        let y_angle = ((cy - py) / 40.0).atan();
         let mut m = m.clone();
         // `extractEntityInInventory` divides the size by the entity's scale: the
         // preview is the same size whatever the player's scale.
@@ -1810,9 +1811,37 @@ fn player_walk_distance(from: Vec3, to: Vec3) -> f32 {
     (dx * dx + dz * dz).sqrt() as f32
 }
 
+/// Where an inventory's entity looks (`extractEntityInInventoryFollowsMouse`): at the cursor, or
+/// straight out (at `centre`) when the cursor is outside the window. A lifted finger parks the
+/// pointer far off the screen so nothing stays hovered: that is no pointer.
+fn follow_cursor_point(cursor: (f32, f32), size: (f32, f32), centre: (f32, f32)) -> (f32, f32) {
+    if (0.0..=size.0).contains(&cursor.0) && (0.0..=size.1).contains(&cursor.1) {
+        cursor
+    } else {
+        centre
+    }
+}
+
+impl Game<'_> {
+    /// The point an inventory's entity, centred on `centre`, turns toward.
+    pub(super) fn follow_cursor(&self, centre: (f32, f32)) -> (f32, f32) {
+        follow_cursor_point(self.cursor, self.gui_size(), centre)
+    }
+}
+
 #[cfg(test)]
 mod preview_tests {
     use super::*;
+    #[test]
+    fn a_parked_pointer_makes_the_inventory_entity_face_forward() {
+        let (size, centre) = ((856.0, 384.0), (100.0, 60.0));
+        // A finger's lift parks the pointer a million pixels off to the top left.
+        assert_eq!(follow_cursor_point((-1.0e6, -1.0e6), size, centre), centre);
+        assert_eq!(follow_cursor_point((900.0, 10.0), size, centre), centre);
+        // Inside the window it is the cursor, edges included.
+        assert_eq!(follow_cursor_point((300.0, 200.0), size, centre), (300.0, 200.0));
+        assert_eq!(follow_cursor_point((0.0, 384.0), size, centre), (0.0, 384.0));
+    }
     #[test]
     fn a_spectators_own_model_stays_out_of_a_shader_packs_shadow_pass() {
         // First person, a shader pack whose shadow pass draws the player: a spectator's head

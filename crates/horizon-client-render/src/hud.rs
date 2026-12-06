@@ -1,3 +1,9 @@
+// The GPU texture limit the atlas is packed within (`set_gpu_texture_side`, `atlas_limit`) and
+// the shrinking of its textures to fit adapt Starling (https://github.com/starling-client/starling,
+// v0.9.0 at 5432370d5736, `crates/horizon-client-render/src/hud.rs`). Copyright (c) 2026 Ludovic
+// Marie and the Horizon contributors, under the same MIT license as Horizon (LICENSE at the
+// repository root).
+
 //! 2D overlay: one atlas holding GUI sprites, the bitmap font, item and block
 //! textures, and a batch of textured quads in GUI pixels (vanilla's automatic
 //! GUI scale is applied when drawing).
@@ -152,6 +158,42 @@ pub const GLYPH_ROWS: u32 = 512;
 /// The largest atlas side: the 2D texture limit of the GPUs Horizon runs on
 /// (Apple silicon, RADV and Intel allow 16384; NVIDIA 32768).
 pub const MAX_ATLAS_SIZE: u32 = 16384;
+/// A side of the GPU's largest texture, once the renderer has found the GPU; 0 before.
+static GPU_TEXTURE_SIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The renderer's word on what the GPU takes (`surface_setup`), which the atlas is packed within.
+pub fn set_gpu_texture_side(side: u32) {
+    GPU_TEXTURE_SIDE.store(side, std::sync::atomic::Ordering::Relaxed);
+}
+/// The largest atlas side for a GPU whose largest texture is `side` (0: not known yet).
+fn limit_for(side: u32) -> u32 {
+    match side {
+        0 => MAX_ATLAS_SIZE,
+        side => side.min(MAX_ATLAS_SIZE),
+    }
+}
+/// The most the atlas may measure a side. The game's own process finds the GPU (on the event
+/// loop) while its loader thread packs the atlas, and phone GPUs are the small ones, so on
+/// Android this waits for the renderer's word (up to 20 s, which only a failed device search
+/// uses); elsewhere a GPU not found yet counts as one that takes the most, and the renderer's
+/// own check (`gfx.rs`, "the shared atlas is ...") is the backstop.
+fn atlas_limit() -> u32 {
+    let side = || GPU_TEXTURE_SIDE.load(std::sync::atomic::Ordering::Relaxed);
+    if cfg!(target_os = "android") {
+        let start = std::time::Instant::now();
+        while side() == 0 && start.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    limit_for(side())
+}
+/// The atlas's height: the glyph region and its rows, in whole 1024s (a multiple of 1024 rather
+/// than a power of two: the default resources need 4096x5120, Faithful 32x 4096x12288), kept to
+/// what the GPU takes. `layout` has made `glyph_region + GLYPH_ROWS` fit `limit`.
+fn atlas_height(glyph_region: u32, limit: u32) -> u32 {
+    (glyph_region + GLYPH_ROWS)
+        .next_multiple_of(1024)
+        .min(limit)
+}
 /// 128x128 atlas slots for map textures. A lobby paints its signs as walls of
 /// framed maps, so the pool holds a wall; too few slots re-upload every map
 /// every frame. 26.3's `MapTextureManager` keeps a texture per map instead.
@@ -1152,8 +1194,15 @@ impl HudAtlas {
     /// transparent black. Nothing from a pack: the boot screen draws with
     /// the theme's bundled faces, so the font here has no sheets to read.
     pub fn boot() -> Self {
-        let (width, height) = (1024, 1024);
-        let text_rows = 512;
+        Self::text_only(1024, 1024, 512)
+    }
+    /// Armorizon: the launcher's atlas, the boot screen's with the full atlas's room for text
+    /// (`horizon/ui-text`, 2048x1024): its pages draw only theme text and fills, so it packs no
+    /// game textures (0.3 s of the A14's launcher start, 0.7 s of the A32's).
+    pub fn launcher() -> Self {
+        Self::text_only(2048, 1092, 1024)
+    }
+    fn text_only(width: u32, height: u32, text_rows: u32) -> Self {
         let glyph_top = text_rows + 4;
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         // The white sprite the fills and the font's underline pass sample.
@@ -1626,6 +1675,49 @@ impl HudAtlas {
                 let (width, height, rgba) = decode_bytes(png)?;
                 images.push((format!("horizon/jei/{name}"), width, height, rgba));
             }
+            // Armorizon's own key button labels (touch).
+            for (name, png) in crate::touch::key_icons::SPRITES {
+                let (width, height, rgba) = decode_bytes(png)?;
+                images.push((name.to_string(), width, height, rgba));
+            }
+            if let Some((_, gw, gh, gui_rgba)) = images.iter().find(|i| i.0 == "gui/bedrock/gui") {
+                let icon_images: Vec<(&str, u32, u32, &[u8])> = images
+                    .iter()
+                    .filter(|i| {
+                        i.0 == "gui/meridian/keys/settings" || i.0 == "gui/meridian/keys/offhand"
+                    })
+                    .map(|(n, w, h, d)| (n.as_str(), *w, *h, d.as_slice()))
+                    .collect();
+                let top =
+                    crate::touch::key_icons::top_bar_sprites(*gw, *gh, gui_rgba, &icon_images);
+                for (name, w, h, rgba) in top {
+                    if w != 18 || h != 18 {
+                        gui_sizes.insert(name.clone(), (18, 18));
+                    }
+                    images.push((name, w, h, rgba));
+                }
+            }
+            let inv = if let Some((_, hw, hh, hotbar_rgba)) =
+                images.iter().find(|i| i.0 == "gui/sprites/hud/hotbar")
+            {
+                let icon_images: Vec<(&str, u32, u32, &[u8])> = images
+                    .iter()
+                    .filter(|i| {
+                        i.0 == "gui/meridian/keys/inventory"
+                            || i.0 == "gui/meridian/keys/inventory_pressed"
+                    })
+                    .map(|(n, w, h, d)| (n.as_str(), *w, *h, d.as_slice()))
+                    .collect();
+                crate::touch::key_icons::inventory_sprites(*hw, *hh, hotbar_rgba, &icon_images)
+            } else {
+                Vec::new()
+            };
+            for (name, w, h, rgba) in inv {
+                if w != 22 || h != 22 {
+                    gui_sizes.insert(name.clone(), (22, 22));
+                }
+                images.push((name, w, h, rgba));
+            }
             Self::slots(&mut images, crate::trims::slot_size(root), mod_image);
             // MissingTextureAtlasSprite.generateMissingImage: 16x16, magenta
             // and black quarters.
@@ -1653,15 +1745,16 @@ impl HudAtlas {
             images.push(("horizon/recipes/settings".to_owned(), width, height, rgba));
         }
         images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+        let limit = atlas_limit();
         let (width, placements, glyph_region) =
-            Self::layout_leaving_out(&mut images, &mut animated, &cit_names, MAX_ATLAS_SIZE)
+            Self::layout_leaving_out(&mut images, &mut animated, &cit_names, limit)
                 .or_else(|error| -> Result<_> {
                     let models = reducible_model_sprites(root, &images, &bordered);
                     let reduced = Self::layout_reducing_models(
                         &mut images,
                         &mut gui_sizes,
                         &models,
-                        MAX_ATLAS_SIZE,
+                        limit,
                     );
                     let layout = match reduced {
                         Ok(layout) => layout,
@@ -1672,7 +1765,7 @@ impl HudAtlas {
                                 &mut gui_sizes,
                                 &keep,
                                 &mod_namespaces(),
-                                MAX_ATLAS_SIZE,
+                                limit,
                             );
                             match capped {
                                 Ok(layout) => {
@@ -1685,8 +1778,18 @@ impl HudAtlas {
                                     let layout = Self::layout_reducing_hires(
                                         &mut images,
                                         &gui_sizes,
-                                        MAX_ATLAS_SIZE,
-                                    )?;
+                                        limit,
+                                    )
+                                    // A phone's texture limit: the rest of the HUD's textures
+                                    // shrink too (Armorizon).
+                                    .or_else(|_| {
+                                        Self::layout_shrinking_non_ui(
+                                            &mut images,
+                                            &mut gui_sizes,
+                                            &keep,
+                                            limit,
+                                        )
+                                    })?;
                                     log::warn!(
                                         "reduced the pack's high-resolution sprites toward their logical sizes to keep the resource pack: {error}"
                                     );
@@ -1700,9 +1803,8 @@ impl HudAtlas {
                     );
                     Ok(layout)
                 })?;
-        // A multiple of 1024 rather than a power of two: the default resources
-        // need 4096x5120 (8192 rows before), Faithful 32x 4096x12288 (16384).
-        let height = (glyph_region + GLYPH_ROWS).next_multiple_of(1024);
+        let height = atlas_height(glyph_region, limit);
+        log::info!("HUD atlas: {width}x{height} px");
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         let mut sprites = HashMap::new();
         let mut translucent = HashSet::new();
@@ -1801,7 +1903,7 @@ impl HudAtlas {
                     })
                 })
                 .collect();
-            crate::paged_maps::build((width, height), &mapped, MAX_ATLAS_SIZE)
+            crate::paged_maps::build((width, height), &mapped, limit)
         };
         let white = sprites["horizon/white"];
         let glint = Self::glint_texture(root, defaults, "enchanted_glint_item");
@@ -6294,6 +6396,36 @@ texture=wide",
         );
     }
 
+    /// A pack's high-resolution GUI texture keeps vanilla's GUI size when the
+    /// atlas is built over the pack-including overlay as its own defaults, as
+    /// production does: the 512x512 inventory must not become its own size.
+    #[test]
+    fn a_pack_gui_texture_keeps_vanillas_size_over_the_overlay() {
+        let temp =
+            std::env::temp_dir().join(format!("horizon-overlay-size-{}", std::process::id()));
+        let (defaults, packs_dir) = (temp.join("defaults"), temp.join("packs"));
+        let pack = packs_dir.join("hires");
+        write_png(&defaults, "gui/container/inventory", 16, 16);
+        write_png(&pack, "gui/container/inventory", 32, 32);
+        fs::write(
+            pack.join("pack.mcmeta"),
+            br#"{"pack":{"description":"d","pack_format":97}}"#,
+        )
+        .unwrap();
+        let overlay = crate::packs::resources(
+            ResourceSource::directory(defaults.clone()),
+            &crate::packs::folder(&packs_dir, crate::packs::RESOURCE_FORMAT),
+        )
+        .unwrap();
+        let atlas = HudAtlas::build_over(&overlay, &overlay).unwrap();
+        let _ = fs::remove_dir_all(&temp);
+        let r = atlas.sprites["gui/container/inventory"];
+        assert_eq!(
+            ((r.w, r.h), r.texels((atlas.width, atlas.height))),
+            ((16, 16), (32, 32))
+        );
+    }
+
     /// A bitmap font's `file` may be any texture, not only one under
     /// `textures/font`; the atlas packs it so the font can read its glyphs
     /// from there instead of copying them into the run-time region.
@@ -6607,6 +6739,67 @@ texture=wide",
         assert!(HudAtlas::layout_reducing_models(&mut images, &mut sizes, &models, 1024).is_err());
         assert_eq!((images[0].1, images[0].2), (1024, 1024));
         assert_eq!(sizes["item/gem"], (16, 16));
+    }
+    /// A GPU that takes 4096: the textures that are not the interface's halve until the atlas
+    /// holds them, each keeping its logical size; the interface's, Horizon's, a font sheet and a
+    /// run-time slot stay whole.
+    #[test]
+    fn atlas_shrinks_non_ui_textures_to_a_4096_limit() {
+        let mut images: Vec<PackedImage> = (0..60)
+            .map(|i| (format!("entity/e{i}"), 512, 512, [7, 8, 9, 255].repeat(512 * 512)))
+            .collect();
+        images.extend((0..8).map(|i| {
+            (format!("gui/g{i}"), 256, 256, [1, 2, 3, 255].repeat(256 * 256))
+        }));
+        images.push(("font/sheet".into(), 256, 256, [4, 5, 6, 255].repeat(256 * 256)));
+        images.push(("horizon/map0".into(), 128, 128, Vec::new()));
+        images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+        let keep = HashSet::from(["font/sheet".to_owned()]);
+        let mut sizes = HashMap::new();
+        assert!(HudAtlas::layout(&images, 4096).is_err());
+        let (width, placements, free) =
+            HudAtlas::layout_shrinking_non_ui(&mut images, &mut sizes, &keep, 4096).unwrap();
+        assert!(width <= 4096 && free + GLYPH_ROWS <= 4096);
+        assert_inside(&images, width, &placements, free);
+        assert!(atlas_height(free, 4096) <= 4096);
+        let entity = images.iter().find(|i| i.0 == "entity/e0").unwrap();
+        assert!(entity.1 < 512 && entity.1 >= 16);
+        assert_eq!(entity.3.len(), (entity.1 * entity.2 * 4) as usize);
+        assert_eq!(sizes["entity/e0"], (512, 512));
+        for name in ["gui/g0", "font/sheet", "horizon/map0"] {
+            let kept = images.iter().find(|i| i.0 == name).unwrap();
+            assert!(!sizes.contains_key(name));
+            assert_eq!(kept.1, if name == "horizon/map0" { 128 } else { 256 });
+        }
+        let gui = images.iter().find(|i| i.0 == "gui/g7").unwrap();
+        assert_eq!(gui.3, [1, 2, 3, 255].repeat(256 * 256));
+        // Only the interface left over the limit: the error stays.
+        let mut only_ui = vec![("gui/big".to_owned(), 4000, 4000, vec![0; 4000 * 4000 * 4])];
+        assert!(
+            HudAtlas::layout_shrinking_non_ui(&mut only_ui, &mut sizes, &keep, 4096).is_err()
+        );
+        assert_eq!((only_ui[0].1, only_ui[0].2), (4000, 4000));
+    }
+    /// A GPU that takes 16383 (Mali-G52): the layout stays inside it, and the height, rounded
+    /// to 1024, is cut to it rather than 16384.
+    #[test]
+    fn atlas_fits_a_16383_limit() {
+        let images = sized(3000, 64, 64);
+        let (width, placements, free) = HudAtlas::layout(&images, 16383).unwrap();
+        assert!(width <= 16383 && free + GLYPH_ROWS <= 16383);
+        assert_inside(&images, width, &placements, free);
+        assert_eq!(atlas_height(15500, 16383), 16383);
+        assert_eq!(atlas_height(15500, MAX_ATLAS_SIZE), 16384);
+        assert_eq!(atlas_height(3000, 16383), 4096);
+        // A taller atlas than the limit takes is not asked for.
+        assert!(HudAtlas::layout(&sized(1, 16, 15900), 16383).is_err());
+    }
+    #[test]
+    fn atlas_limit_is_the_gpus_side_up_to_the_largest_atlas() {
+        assert_eq!(limit_for(0), MAX_ATLAS_SIZE);
+        assert_eq!(limit_for(4096), 4096);
+        assert_eq!(limit_for(16383), 16383);
+        assert_eq!(limit_for(32768), MAX_ATLAS_SIZE);
     }
     #[test]
     fn textures_that_cannot_fit_are_an_error_not_a_gpu_panic() {

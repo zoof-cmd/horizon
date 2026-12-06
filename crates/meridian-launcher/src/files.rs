@@ -1,0 +1,1394 @@
+//! Safe ZIP import and export of worlds, resource packs, and shader packs for a profile.
+use std::{
+    fs::{self, File},
+    io::{self, BufReader, Read, Write},
+    path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+/// Maximum total uncompressed bytes accepted when importing a world ZIP (512 MiB).
+pub const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum size for imported pack ZIPs (512 MiB).
+pub const MAX_PACK_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum size for an imported touch layout JSON file (2 MiB).
+pub const MAX_TOUCH_LAYOUT_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Classification result for an incoming staged file (`VIEW` / `SEND` intent).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedFile {
+    pub kind: crate::ImportKind,
+    pub display_name: String,
+    pub detail: String,
+    /// A mod whose id is installed already: importing replaces it (and keeps whether it is on).
+    pub replaces: bool,
+}
+
+/// The longest display name taken from a staged file's `.name` sidecar (the activity caps it too).
+pub const MAX_DISPLAY_NAME: usize = 96;
+
+/// The display name the activity wrote beside a staged file: trimmed and capped at
+/// [`MAX_DISPLAY_NAME`] characters, `fallback` when it is missing or empty.
+pub fn read_staged_name(name_path: &Path, fallback: &str) -> String {
+    fs::read_to_string(name_path)
+        .ok()
+        .map(|s| s.trim().chars().take(MAX_DISPLAY_NAME).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+fn slugify(name: &str, fallback: &str) -> String {
+    let mut slug = String::new();
+    for c in name.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+    }
+    let slug: String = slug.trim_end_matches('-').chars().take(48).collect();
+    if slug.is_empty() {
+        fallback.to_owned()
+    } else {
+        slug
+    }
+}
+
+fn unique_child(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    (2..)
+        .map(|n| dir.join(format!("{stem}-{n}{ext}")))
+        .find(|p| !p.exists())
+        .expect("unbounded")
+}
+
+/// Validates a ZIP entry path and returns its clean relative components.
+/// Rejects `..`, drive letters, absolute paths, and backslashes.
+fn validate_zip_path(raw: &str) -> Result<Vec<String>, String> {
+    if raw.is_empty() || raw.contains('\\') || raw.starts_with('/') {
+        return Err(format!("Unsafe path in ZIP archive: {raw}"));
+    }
+    if raw.as_bytes().get(1) == Some(&b':') {
+        return Err(format!("Unsafe drive path in ZIP archive: {raw}"));
+    }
+    let mut parts = Vec::new();
+    for comp in Path::new(raw).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg
+                    .to_str()
+                    .ok_or_else(|| format!("Invalid UTF-8 path in ZIP archive: {raw}"))?;
+                if s.contains(':') {
+                    return Err(format!("Unsafe path in ZIP archive: {raw}"));
+                }
+                parts.push(s.to_owned());
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("Unsafe path in ZIP archive: {raw}"));
+            }
+        }
+    }
+    Ok(parts)
+}
+
+pub(crate) fn copy_zip_atomically(zip_path: &Path, dest: &Path) -> Result<(), String> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| "Invalid destination".to_owned())?;
+    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let part = dest.with_file_name(format!(
+        "{}.part",
+        dest.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let copy_res = (|| -> io::Result<()> {
+        let mut src = File::open(zip_path)?;
+        let mut dst = File::create(&part)?;
+        io::copy(&mut src, &mut dst)?;
+        dst.flush()?;
+        Ok(())
+    })();
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&part);
+        return Err(format!("{}: {e}", dest.display()));
+    }
+    fs::rename(&part, dest).map_err(|e| {
+        let _ = fs::remove_file(&part);
+        format!("{}: {e}", dest.display())
+    })
+}
+
+/// Validates and extracts a world ZIP (`<= 512 MiB` unpacked) into `<profile_home>/saves/<folder>/`.
+pub fn import_world(
+    zip_path: &Path,
+    profile_home: &Path,
+    display_name: &str,
+) -> Result<String, String> {
+    // The activity copies one byte past its limit, so a bigger file reads as too big here
+    // rather than as a cut-off, invalid ZIP.
+    let size = fs::metadata(zip_path).map_err(|e| format!("Could not read world ZIP: {e}"))?;
+    if size.len() > MAX_PACK_BYTES {
+        return Err("World ZIP is larger than 512 MiB.".into());
+    }
+    let file = File::open(zip_path).map_err(|e| format!("Could not open world ZIP: {e}"))?;
+    let mut archive =
+        ZipArchive::new(BufReader::new(file)).map_err(|e| format!("Invalid world ZIP: {e}"))?;
+
+    let mut total_unpacked: u64 = 0;
+    let mut root_level_dat = false;
+    let mut nested_top: Option<String> = None;
+
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Could not read ZIP entry: {e}"))?;
+        let name = entry
+            .name()
+            .map_err(|e| format!("Invalid ZIP entry name: {e}"))?;
+        let parts = validate_zip_path(&name)?;
+        if !entry.is_dir() {
+            total_unpacked = total_unpacked
+                .checked_add(entry.size())
+                .ok_or_else(|| "World ZIP is too large to unpack.".to_owned())?;
+            if total_unpacked > MAX_UNPACKED_BYTES {
+                return Err("World ZIP unpacks to more than 512 MiB.".into());
+            }
+            if parts.len() == 1 && parts[0] == "level.dat" {
+                root_level_dat = true;
+            } else if parts.len() == 2 && parts[1] == "level.dat" && parts[0] != "__MACOSX" {
+                if nested_top.is_none() {
+                    nested_top = Some(parts[0].clone());
+                } else if nested_top.as_deref() != Some(parts[0].as_str()) {
+                    return Err("World ZIP contains multiple worlds.".into());
+                }
+            }
+        }
+    }
+
+    let strip_top = if root_level_dat {
+        None
+    } else if let Some(top) = nested_top {
+        Some(top)
+    } else {
+        return Err("That ZIP does not contain a Minecraft world (missing level.dat).".into());
+    };
+
+    let stem = display_name
+        .strip_suffix(".zip")
+        .or_else(|| display_name.strip_suffix(".ZIP"))
+        .unwrap_or(display_name);
+    let base_name = if !stem.trim().is_empty() && stem != "picked-import.bin" {
+        stem
+    } else {
+        strip_top.as_deref().unwrap_or("world")
+    };
+    let saves_dir = profile_home.join("saves");
+    fs::create_dir_all(&saves_dir).map_err(|e| format!("Could not create saves folder: {e}"))?;
+    // Staging folders an interrupted import left behind (imports run one at a time).
+    for stale in fs::read_dir(&saves_dir).into_iter().flatten().flatten() {
+        if stale.file_name().to_string_lossy().starts_with(".import-") {
+            let _ = fs::remove_dir_all(stale.path());
+        }
+    }
+    let target = unique_child(&saves_dir, &slugify(base_name, "world"), "");
+    let folder_name = target
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+
+    let mut nonce = [0u8; 8];
+    let _ = getrandom::fill(&mut nonce);
+    let staging = saves_dir.join(format!(".import-{:016x}", u64::from_ne_bytes(nonce)));
+    fs::create_dir_all(&staging).map_err(|e| format!("Could not stage world import: {e}"))?;
+
+    let extract_res = (|| -> Result<(), String> {
+        let mut written_bytes: u64 = 0;
+        for i in 0..archive.len() {
+            let mut entry = archive
+                .by_index(i)
+                .map_err(|e| format!("Could not read ZIP entry: {e}"))?;
+            let name = entry
+                .name()
+                .map_err(|e| format!("Invalid ZIP entry name: {e}"))?
+                .into_owned();
+            let parts = validate_zip_path(&name)?;
+            let rel_parts: &[String] = match &strip_top {
+                Some(top) => {
+                    if parts.first().map(String::as_str) != Some(top.as_str()) {
+                        continue;
+                    }
+                    &parts[1..]
+                }
+                None => &parts,
+            };
+            if rel_parts.is_empty() {
+                continue;
+            }
+            let mut out_path = staging.clone();
+            for seg in rel_parts {
+                out_path.push(seg);
+            }
+            if entry.is_dir() {
+                fs::create_dir_all(&out_path)
+                    .map_err(|e| format!("Could not create folder: {e}"))?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("Could not create folder: {e}"))?;
+                }
+                let remaining = MAX_UNPACKED_BYTES.saturating_sub(written_bytes);
+                let mut dst = File::create(&out_path)
+                    .map_err(|e| format!("Could not write world file: {e}"))?;
+                let mut limited = (&mut entry).take(remaining + 1);
+                let copied = io::copy(&mut limited, &mut dst)
+                    .map_err(|e| format!("Could not unpack world file: {e}"))?;
+                written_bytes = written_bytes.saturating_add(copied);
+                if written_bytes > MAX_UNPACKED_BYTES {
+                    return Err("World ZIP unpacks to more than 512 MiB.".into());
+                }
+            }
+        }
+        if !staging.join("level.dat").is_file() {
+            return Err("That ZIP does not contain a Minecraft world (missing level.dat).".into());
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = extract_res {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+
+    fs::rename(&staging, &target).map_err(|e| {
+        let _ = fs::remove_dir_all(&staging);
+        format!("Could not finalize imported world: {e}")
+    })?;
+    Ok(folder_name)
+}
+
+/// Validates a resource pack ZIP (`pack.mcmeta`) and copies it atomically into
+/// `<profile_home>/resourcepacks/<unique_name>.zip`.
+pub fn import_resource_pack(
+    zip_path: &Path,
+    profile_home: &Path,
+    display_name: &str,
+) -> Result<String, String> {
+    let meta = fs::metadata(zip_path).map_err(|e| format!("Could not read ZIP: {e}"))?;
+    if meta.len() > MAX_PACK_BYTES {
+        return Err("Resource pack ZIP is larger than 512 MiB.".into());
+    }
+    let file = File::open(zip_path).map_err(|e| format!("Could not open resource pack: {e}"))?;
+    let mut archive = ZipArchive::new(BufReader::new(file))
+        .map_err(|e| format!("Invalid resource pack ZIP: {e}"))?;
+
+    let mut has_pack_mcmeta = false;
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Could not read ZIP entry: {e}"))?;
+        let name = entry
+            .name()
+            .map_err(|e| format!("Invalid ZIP entry name: {e}"))?;
+        let parts = validate_zip_path(&name)?;
+        if !entry.is_dir() && parts.len() == 1 && parts[0] == "pack.mcmeta" {
+            has_pack_mcmeta = true;
+            break;
+        }
+    }
+    if !has_pack_mcmeta {
+        return Err("That ZIP is not a resource pack (missing pack.mcmeta).".into());
+    }
+
+    let stem = display_name
+        .strip_suffix(".zip")
+        .or_else(|| display_name.strip_suffix(".ZIP"))
+        .unwrap_or(display_name);
+    let dir = profile_home.join("resourcepacks");
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create resourcepacks folder: {e}"))?;
+    let dest = unique_child(&dir, &slugify(stem, "resource-pack"), ".zip");
+    copy_zip_atomically(zip_path, &dest)?;
+    Ok(dest
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned())
+}
+
+// Native pack discovery requires this exact root path and the .hshader extension.
+const NATIVE_SHADER_MANIFEST: &str = "horizon-shaders.toml";
+const ERR_SHADER_MANIFEST: &str = "Native shader pack is missing horizon-shaders.toml at its root.";
+
+fn native_shader_manifest(name: &str, is_dir: bool) -> bool {
+    !is_dir && name == NATIVE_SHADER_MANIFEST
+}
+
+/// Copies a native `.hshader` or classic shader ZIP into the profile's shaderpacks folder.
+pub fn import_shader_pack(
+    zip_path: &Path,
+    profile_home: &Path,
+    display_name: &str,
+) -> Result<String, String> {
+    let meta = fs::metadata(zip_path).map_err(|e| format!("Could not read ZIP: {e}"))?;
+    if meta.len() > MAX_PACK_BYTES {
+        return Err("Shader pack ZIP is larger than 512 MiB.".into());
+    }
+    let file = File::open(zip_path).map_err(|e| format!("Could not open shader pack: {e}"))?;
+    let mut archive = ZipArchive::new(BufReader::new(file))
+        .map_err(|e| format!("Invalid shader pack ZIP: {e}"))?;
+
+    let mut valid_shader = false;
+    let mut native_shader = false;
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Could not read ZIP entry: {e}"))?;
+        let name = entry
+            .name()
+            .map_err(|e| format!("Invalid ZIP entry name: {e}"))?;
+        let parts = validate_zip_path(&name)?;
+        native_shader |= native_shader_manifest(&name, entry.is_dir());
+        if parts.first().map(String::as_str) == Some("shaders")
+            || parts.get(1).map(String::as_str) == Some("shaders")
+            || (parts.len() == 1 && parts[0] == "horizon-shader.toml")
+            || (parts.len() == 2 && parts[1] == "horizon-shader.toml")
+        {
+            valid_shader = true;
+        }
+    }
+    let lower = display_name.trim().to_ascii_lowercase();
+    if lower.ends_with(".hshader") && !native_shader {
+        return Err(ERR_SHADER_MANIFEST.into());
+    }
+    if !native_shader && !valid_shader {
+        return Err(
+            "That ZIP is not a shader pack (missing shaders/ or horizon-shaders.toml).".into(),
+        );
+    }
+
+    let display_name = display_name.trim();
+    let stem = if lower.ends_with(".hshader") {
+        &display_name[..display_name.len() - ".hshader".len()]
+    } else if lower.ends_with(".zip") {
+        &display_name[..display_name.len() - ".zip".len()]
+    } else {
+        display_name
+    };
+    let dir = profile_home.join("shaderpacks");
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create shaderpacks folder: {e}"))?;
+    let ext = if native_shader { ".hshader" } else { ".zip" };
+    let dest = unique_child(&dir, &slugify(stem, "shader-pack"), ext);
+    copy_zip_atomically(zip_path, &dest)?;
+    Ok(dest
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned())
+}
+
+fn zip_dir_recursive(
+    writer: &mut ZipWriter<File>,
+    dir: &Path,
+    prefix: &str,
+    options: SimpleFileOptions,
+) -> io::Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(Result::ok).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let rel = if prefix.is_empty() {
+            name_str.into_owned()
+        } else {
+            format!("{prefix}/{name_str}")
+        };
+        if file_type.is_dir() {
+            writer.add_directory(format!("{rel}/"), options)?;
+            zip_dir_recursive(writer, &entry.path(), &rel, options)?;
+        } else if file_type.is_file() {
+            writer.start_file(&rel, options)?;
+            let mut f = File::open(entry.path())?;
+            io::copy(&mut f, writer)?;
+        }
+    }
+    Ok(())
+}
+
+/// World exports kept before a new one is written (the last may still be on its way to a share).
+const KEEP_WORLD_EXPORTS: usize = 1;
+
+/// Deletes half-written exports and all but the newest `keep` world ZIPs: a world can be
+/// gigabytes, and every export used to stay forever.
+fn prune_world_exports(dir: &Path, keep: usize) {
+    let mut zips = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("armorizon-world-") {
+            continue;
+        }
+        if name.ends_with(".zip.part") {
+            let _ = fs::remove_file(entry.path());
+        } else if name.ends_with(".zip")
+            && let Some(modified) = entry.metadata().ok().and_then(|m| m.modified().ok())
+        {
+            zips.push((modified, entry.path()));
+        }
+    }
+    zips.sort();
+    let excess = zips.len().saturating_sub(keep);
+    for (_, path) in zips.into_iter().take(excess) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Zips `<profile_home>/saves/<world_folder>` atomically to
+/// `<root>/exports/armorizon-world-<slug>-<unix_secs>.zip`.
+pub fn export_world(
+    root: &Path,
+    profile_home: &Path,
+    world_folder: &str,
+) -> Result<PathBuf, String> {
+    if world_folder.is_empty()
+        || world_folder == "."
+        || world_folder == ".."
+        || world_folder.contains('/')
+        || world_folder.contains('\\')
+    {
+        return Err("Invalid world folder name.".into());
+    }
+    let saves_dir = profile_home.join("saves");
+    let world_dir = saves_dir.join(world_folder);
+    let canon_saves = saves_dir
+        .canonicalize()
+        .map_err(|e| format!("Could not access saves folder: {e}"))?;
+    let canon_world = world_dir
+        .canonicalize()
+        .map_err(|e| format!("Could not access world folder: {e}"))?;
+    if canon_world.parent() != Some(canon_saves.as_path())
+        || !canon_world.join("level.dat").is_file()
+    {
+        return Err("Selected folder is not a valid Minecraft world.".into());
+    }
+
+    let exports_dir = root.join("exports");
+    fs::create_dir_all(&exports_dir)
+        .map_err(|e| format!("Could not create exports folder: {e}"))?;
+    prune_world_exports(&exports_dir, KEEP_WORLD_EXPORTS);
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let slug = slugify(world_folder, "world");
+    let dest = exports_dir.join(format!("armorizon-world-{slug}-{secs}.zip"));
+    let part = exports_dir.join(format!("armorizon-world-{slug}-{secs}.zip.part"));
+
+    let write_res = (|| -> io::Result<()> {
+        let file = File::create(&part)?;
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        zip_dir_recursive(&mut writer, &canon_world, &slug, options)?;
+        writer.finish()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&part);
+        return Err(format!("Could not export world: {e}"));
+    }
+    fs::rename(&part, &dest).map_err(|e| {
+        let _ = fs::remove_file(&part);
+        format!("Could not finalize world export: {e}")
+    })?;
+    Ok(dest)
+}
+
+const ERR_HNMOD: &str = "Native mods (.hnmod) aren't supported on Android — they require desktop Rust compilation. Use a WebAssembly or content .hmod instead.";
+const ERR_NATIVE_HMOD: &str = "Native-code mods aren't supported on Android — they require desktop Rust compilation. Only WebAssembly and content .hmod mods run on phones.";
+const ERR_SMOD: &str = "Sunrise mods (.smod) aren't compatible with Armorizon. Only Horizon WebAssembly and content .hmod mods work.";
+const ERR_JAR: &str =
+    "Java mods (.jar) aren't supported — Armorizon runs Horizon WebAssembly and content .hmod mods.";
+const ERR_NESTED_MANIFEST: &str = "Invalid .hmod layout: horizon-mod.toml must be at the root of the archive, not inside a subfolder.";
+
+/// Identity of a locally imported `.hmod` (for syncing launcher profile state and UI).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedMod {
+    pub id: String,
+    pub name: String,
+}
+
+fn manifest_declares_native(text: &str) -> bool {
+    text.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed == "[native]"
+            || (trimmed.starts_with("[native]") && trimmed[8..].trim_start().starts_with('#'))
+            || trimmed.starts_with("[native.")
+            || trimmed.starts_with("[[native.")
+    })
+}
+
+/// Parses and validates a `.hmod` package inside an archive, rejecting native-only and unsupported mod formats.
+pub(crate) fn read_importable_mod_manifest(
+    path: &Path,
+    display_name: &str,
+) -> Result<horizon_mod_package::Manifest, String> {
+    let lower = display_name.trim().to_ascii_lowercase();
+    if lower.ends_with(".hnmod") {
+        return Err(ERR_HNMOD.to_owned());
+    }
+    if lower.ends_with(".smod") {
+        return Err(ERR_SMOD.to_owned());
+    }
+    if lower.ends_with(".jar") {
+        return Err(ERR_JAR.to_owned());
+    }
+
+    let file = File::open(path).map_err(|e| format!("Could not open mod archive: {e}"))?;
+    let mut archive =
+        ZipArchive::new(BufReader::new(file)).map_err(|e| format!("Invalid mod archive: {e}"))?;
+    let mut has_legacy_native = false;
+    let mut has_sunrise_manifest = false;
+    let mut has_root_manifest = false;
+    let mut has_nested_manifest = false;
+
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Could not read ZIP entry: {e}"))?;
+        let name = entry
+            .name()
+            .map_err(|e| format!("Invalid ZIP entry name: {e}"))?;
+        let parts = validate_zip_path(&name)?;
+        if horizon_mod_package::manifest::legacy_path(&name) {
+            has_legacy_native = true;
+        }
+        if !entry.is_dir() && parts.len() == 1 && parts[0] == "sunrise-mod.toml" {
+            has_sunrise_manifest = true;
+        }
+        if !entry.is_dir()
+            && parts.len() == 1
+            && parts[0] == horizon_mod_package::manifest::MANIFEST
+        {
+            has_root_manifest = true;
+        } else if !entry.is_dir()
+            && parts.len() > 1
+            && parts.first().map(String::as_str) != Some("__MACOSX")
+            && parts.last().map(String::as_str) == Some(horizon_mod_package::manifest::MANIFEST)
+        {
+            has_nested_manifest = true;
+        }
+    }
+    drop(archive);
+
+    if has_legacy_native {
+        return Err(ERR_HNMOD.to_owned());
+    }
+    if has_sunrise_manifest && !has_root_manifest {
+        return Err(ERR_SMOD.to_owned());
+    }
+    if !has_root_manifest {
+        if has_nested_manifest {
+            return Err(ERR_NESTED_MANIFEST.to_owned());
+        }
+        return Err("Archive is missing horizon-mod.toml.".to_owned());
+    }
+
+    let bytes = horizon_mod_package::Package::entry(
+        path,
+        horizon_mod_package::manifest::MANIFEST,
+        horizon_mod_package::manifest::MAX_MANIFEST,
+    )
+    .map_err(|e| format!("Could not read mod manifest: {e}"))?
+    .ok_or_else(|| "Archive is missing horizon-mod.toml.".to_owned())?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| "horizon-mod.toml is not valid UTF-8.".to_owned())?;
+
+    match horizon_mod_package::Package::read(path) {
+        Ok(package) => {
+            if package.is_native() {
+                return Err(ERR_NATIVE_HMOD.to_owned());
+            }
+            if !crate::launch::valid_mod_id(&package.manifest.id) {
+                return Err(format!(
+                    "Unsupported mod id {:?} in horizon-mod.toml.",
+                    package.manifest.id
+                ));
+            }
+            Ok(package.manifest)
+        }
+        Err(err) => {
+            if manifest_declares_native(&text) {
+                return Err(ERR_NATIVE_HMOD.to_owned());
+            }
+            Err(format!("Invalid mod package: {err}"))
+        }
+    }
+}
+
+/// Validates a staged `.hmod` archive and installs it into `<profile_home>/horizon-mods/<id>.hmod`,
+/// enabling it in `horizon-mods.txt`.
+pub fn import_mod(
+    hmod_path: &Path,
+    profile_home: &Path,
+    display_name: &str,
+) -> Result<ImportedMod, String> {
+    let meta = fs::metadata(hmod_path).map_err(|e| format!("Could not read mod file: {e}"))?;
+    if meta.len() > MAX_PACK_BYTES {
+        return Err("Mod file is larger than 512 MiB.".into());
+    }
+    let manifest = read_importable_mod_manifest(hmod_path, display_name)?;
+    let dir = profile_home.join(horizon_mod_package::mod_list::DIR);
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create horizon-mods folder: {e}"))?;
+    let dest = dir.join(format!("{}.hmod", manifest.id));
+    let replacing = dest.exists();
+    copy_zip_atomically(hmod_path, &dest)?;
+    // A mod that was installed keeps the player's on/off choice; a new one starts on.
+    if !replacing {
+        let mut list = horizon_mod_package::mod_list::ModList::load(profile_home);
+        list.disabled.remove(&manifest.id);
+        list.enabled.insert(manifest.id.clone());
+        list.save(profile_home);
+    }
+    let name = if manifest.name.is_empty() {
+        manifest.id.clone()
+    } else {
+        manifest.name
+    };
+    Ok(ImportedMod {
+        id: manifest.id,
+        name,
+    })
+}
+
+/// Inspects a staged incoming file (`VIEW`/`SEND` intent) and determines whether it is a valid
+/// Armorizon world, resource pack, shader pack, `.hmod` mod, or Pojav/Amethyst touch layout JSON.
+/// `profile_home` is the profile it would be imported into (to tell a mod that replaces one).
+pub fn classify_staged_file(
+    path: &Path,
+    display_name: &str,
+    profile_home: &Path,
+) -> Result<StagedFile, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("Could not read staged file: {e}"))?;
+    if meta.len() > MAX_PACK_BYTES {
+        return Err("File is larger than 512 MiB.".into());
+    }
+    let lower = display_name.trim().to_ascii_lowercase();
+    if lower.ends_with(".mcpack") || lower.ends_with(".mcworld") || lower.ends_with(".mcaddon") {
+        return Err(
+            "Bedrock Edition packs (.mcpack/.mcworld/.mcaddon) are not compatible with Java Edition."
+                .into(),
+        );
+    }
+    if lower.ends_with(".hnmod") {
+        return Err(ERR_HNMOD.into());
+    }
+    if lower.ends_with(".smod") {
+        return Err(ERR_SMOD.into());
+    }
+    if lower.ends_with(".jar") {
+        return Err(ERR_JAR.into());
+    }
+    if lower.ends_with(".json") {
+        if meta.len() > MAX_TOUCH_LAYOUT_BYTES {
+            return Err("Touch layout JSON is larger than 2 MiB.".into());
+        }
+        let bytes = fs::read(path).map_err(|e| format!("Could not read JSON file: {e}"))?;
+        let val: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Invalid JSON touch layout: {e}"))?;
+        if !val.is_object() {
+            return Err("Touch layout JSON must be an object.".into());
+        }
+        return Ok(StagedFile {
+            kind: crate::ImportKind::TouchLayout,
+            display_name: display_name.to_owned(),
+            detail: "Touch controls layout".to_owned(),
+            replaces: false,
+        });
+    }
+
+    let file = File::open(path).map_err(|e| format!("Could not open staged file: {e}"))?;
+    let mut archive = ZipArchive::new(BufReader::new(file))
+        .map_err(|e| format!("Unsupported file (not a valid ZIP/archive): {e}"))?;
+
+    let mut has_manifest = false;
+    let mut has_nested_manifest = false;
+    let mut has_legacy_native = false;
+    let mut has_sunrise_manifest = false;
+    let mut has_world = false;
+    let mut has_shader = false;
+    let mut has_native_shader = false;
+    let mut has_resource_pack = false;
+
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Could not read ZIP entry: {e}"))?;
+        let name = entry
+            .name()
+            .map_err(|e| format!("Invalid ZIP entry name: {e}"))?;
+        let parts = validate_zip_path(&name)?;
+        has_native_shader |= native_shader_manifest(&name, entry.is_dir());
+        if parts.is_empty() {
+            continue;
+        }
+        if horizon_mod_package::manifest::legacy_path(&name) {
+            has_legacy_native = true;
+        }
+        if !entry.is_dir() && parts.len() == 1 && parts[0] == "sunrise-mod.toml" {
+            has_sunrise_manifest = true;
+        }
+        if !entry.is_dir()
+            && parts.len() == 1
+            && parts[0] == horizon_mod_package::manifest::MANIFEST
+        {
+            has_manifest = true;
+        } else if !entry.is_dir()
+            && parts.len() > 1
+            && parts.first().map(String::as_str) != Some("__MACOSX")
+            && parts.last().map(String::as_str) == Some(horizon_mod_package::manifest::MANIFEST)
+        {
+            has_nested_manifest = true;
+        }
+        // `__MACOSX/level.dat` is Finder's metadata, which `import_world` ignores too.
+        if !entry.is_dir()
+            && parts.len() <= 2
+            && parts.last().map(String::as_str) == Some("level.dat")
+            && parts.first().map(String::as_str) != Some("__MACOSX")
+        {
+            has_world = true;
+        }
+        if parts.first().map(String::as_str) == Some("shaders")
+            || parts.get(1).map(String::as_str) == Some("shaders")
+            || (parts.len() == 1 && parts[0] == "horizon-shader.toml")
+            || (parts.len() == 2 && parts[1] == "horizon-shader.toml")
+        {
+            has_shader = true;
+        }
+        if !entry.is_dir() && parts.len() == 1 && parts[0] == "pack.mcmeta" {
+            has_resource_pack = true;
+        }
+    }
+    drop(archive);
+
+    let is_hshader = lower.ends_with(".hshader");
+    if is_hshader && !has_native_shader {
+        return Err(ERR_SHADER_MANIFEST.into());
+    }
+    if !is_hshader && has_manifest {
+        let manifest = read_importable_mod_manifest(path, display_name)?;
+        return Ok(StagedFile {
+            kind: crate::ImportKind::Mod,
+            display_name: display_name.to_owned(),
+            detail: format!("{} {}", manifest.name, manifest.version)
+                .trim()
+                .to_owned(),
+            replaces: profile_home
+                .join(horizon_mod_package::mod_list::DIR)
+                .join(format!("{}.hmod", manifest.id))
+                .exists(),
+        });
+    }
+    if !is_hshader && has_sunrise_manifest {
+        return Err(ERR_SMOD.into());
+    }
+    if !is_hshader && has_world {
+        return Ok(StagedFile {
+            kind: crate::ImportKind::World,
+            display_name: display_name.to_owned(),
+            detail: String::new(),
+            replaces: false,
+        });
+    }
+    if has_shader || has_native_shader {
+        return Ok(StagedFile {
+            kind: crate::ImportKind::ShaderPack,
+            display_name: display_name.to_owned(),
+            detail: String::new(),
+            replaces: false,
+        });
+    }
+    if has_resource_pack {
+        return Ok(StagedFile {
+            kind: crate::ImportKind::ResourcePack,
+            display_name: display_name.to_owned(),
+            detail: String::new(),
+            replaces: false,
+        });
+    }
+    if has_legacy_native {
+        return Err(ERR_HNMOD.into());
+    }
+    if has_nested_manifest {
+        return Err(ERR_NESTED_MANIFEST.into());
+    }
+    Err(
+        "Unsupported archive: expected a Horizon mod (.hmod), world, resource pack, shader pack, or touch layout."
+            .into(),
+    )
+}
+
+/// Lists valid world folder names under `<profile_home>/saves/`, newest modified first.
+pub fn list_worlds(profile_home: &Path) -> Vec<String> {
+    let saves = profile_home.join("saves");
+    let Ok(entries) = fs::read_dir(&saves) else {
+        return Vec::new();
+    };
+    let mut worlds: Vec<(SystemTime, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let level_dat = path.join("level.dat");
+        if path.is_dir() && level_dat.is_file() {
+            let modified = fs::metadata(&level_dat)
+                .and_then(|m| m.modified())
+                .or_else(|_| fs::metadata(&path).and_then(|m| m.modified()))
+                .unwrap_or(UNIX_EPOCH);
+            worlds.push((modified, name));
+        }
+    }
+    worlds.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    worlds.into_iter().map(|(_, name)| name).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch() -> PathBuf {
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("meridian-files-{:016x}", u64::from_ne_bytes(nonce)));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn make_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = File::create(path).unwrap();
+        let mut w = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, data) in entries {
+            w.start_file(*name, opts).unwrap();
+            w.write_all(data).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    #[test]
+    fn rejects_zip_slip_and_missing_level_dat() {
+        let root = scratch();
+        let bad_zip = root.join("slip.zip");
+        make_zip(&bad_zip, &[("../evil.txt", b"no"), ("level.dat", b"x")]);
+        assert!(import_world(&bad_zip, &root, "Evil").is_err());
+
+        let backslash_zip = root.join("bs.zip");
+        make_zip(&backslash_zip, &[("a\\level.dat", b"x")]);
+        assert!(import_world(&backslash_zip, &root, "Bs").is_err());
+
+        let no_level = root.join("empty.zip");
+        make_zip(&no_level, &[("readme.txt", b"hello")]);
+        assert!(import_world(&no_level, &root, "Empty").is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn old_world_exports_and_stale_import_staging_are_pruned() {
+        let root = scratch();
+        let exports = root.join("exports");
+        fs::create_dir_all(&exports).unwrap();
+        let base = SystemTime::now();
+        for (i, name) in [
+            "armorizon-world-a-1.zip",
+            "armorizon-world-a-2.zip",
+            "armorizon-world-a-3.zip",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let file = File::create(exports.join(name)).unwrap();
+            file.set_modified(base + std::time::Duration::from_secs(i as u64))
+                .unwrap();
+        }
+        fs::write(exports.join("armorizon-world-a-4.zip.part"), b"half").unwrap();
+        fs::write(exports.join("other.txt"), b"mine").unwrap();
+        prune_world_exports(&exports, 1);
+        let mut left: Vec<_> = fs::read_dir(&exports)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["armorizon-world-a-3.zip", "other.txt"]);
+
+        let profile = root.join("profile");
+        fs::create_dir_all(profile.join("saves/.import-0123/region")).unwrap();
+        let zip = root.join("w.zip");
+        make_zip(&zip, &[("level.dat", b"x")]);
+        import_world(&zip, &profile, "W.zip").unwrap();
+        assert!(!profile.join("saves/.import-0123").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn world_export_and_import_round_trip() {
+        let root = scratch();
+        let profile = root.join("profile");
+        let world_dir = profile.join("saves/My World");
+        fs::create_dir_all(world_dir.join("region")).unwrap();
+        fs::write(world_dir.join("level.dat"), b"nbt-bytes").unwrap();
+        fs::write(world_dir.join("region/r.0.0.mca"), b"chunk-bytes").unwrap();
+
+        assert_eq!(list_worlds(&profile), vec!["My World".to_string()]);
+        assert!(export_world(&root, &profile, "../outside").is_err());
+
+        let exported = export_world(&root, &profile, "My World").unwrap();
+        assert!(exported.is_file());
+        assert!(
+            exported
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("armorizon-world-my-world-")
+        );
+
+        let profile2 = root.join("profile2");
+        let imported = import_world(&exported, &profile2, "Imported World.zip").unwrap();
+        assert_eq!(imported, "imported-world");
+        assert_eq!(
+            fs::read(profile2.join("saves/imported-world/level.dat")).unwrap(),
+            b"nbt-bytes"
+        );
+        assert_eq!(
+            fs::read(profile2.join("saves/imported-world/region/r.0.0.mca")).unwrap(),
+            b"chunk-bytes"
+        );
+        assert_eq!(list_worlds(&profile2), vec!["imported-world".to_string()]);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn staged_names_are_trimmed_and_capped() {
+        let root = scratch();
+        let name = root.join("pending-open.name");
+        fs::write(&name, format!("  {}  ", "é".repeat(300))).unwrap();
+        assert_eq!(
+            read_staged_name(&name, "x").chars().count(),
+            MAX_DISPLAY_NAME
+        );
+        fs::write(&name, "  ").unwrap();
+        assert_eq!(read_staged_name(&name, "incoming.zip"), "incoming.zip");
+        assert_eq!(
+            read_staged_name(&root.join("missing"), "incoming.zip"),
+            "incoming.zip"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn imports_resource_and_shader_packs() {
+        let root = scratch();
+        let rp = root.join("rp.zip");
+        make_zip(&rp, &[("pack.mcmeta", b"{}")]);
+        let rp_name = import_resource_pack(&rp, &root, "Faithful 32x.zip").unwrap();
+        assert_eq!(rp_name, "faithful-32x.zip");
+        assert!(root.join("resourcepacks/faithful-32x.zip").is_file());
+
+        let bad_rp = root.join("bad_rp.zip");
+        make_zip(&bad_rp, &[("readme.txt", b"hi")]);
+        assert!(import_resource_pack(&bad_rp, &root, "Bad.zip").is_err());
+
+        let sp = root.join("sp.zip");
+        make_zip(&sp, &[("shaders/gbuffers_terrain.fsh", b"void main(){}")]);
+        let sp_name = import_shader_pack(&sp, &root, "Complementary.zip").unwrap();
+        assert_eq!(sp_name, "complementary.zip");
+        assert!(root.join("shaderpacks/complementary.zip").is_file());
+
+        let horizon_sp = root.join("hsp.zip");
+        make_zip(&horizon_sp, &[("horizon-shader.toml", b"name = 'x'")]);
+        let hsp_name = import_shader_pack(&horizon_sp, &root, "Horizon Shader.zip").unwrap();
+        assert_eq!(hsp_name, "horizon-shader.zip");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_shader_import_and_classification() {
+        let root = scratch();
+        let native = root.join("native.zip");
+        make_zip(&native, &[("horizon-shaders.toml", b"schema = 1")]);
+        for name in ["Proton-1.7.1.HSHADER", "Proton.zip", "Proton"] {
+            assert_eq!(
+                classify_staged_file(&native, name, &root).unwrap().kind,
+                crate::ImportKind::ShaderPack
+            );
+            let imported = import_shader_pack(&native, &root, name).unwrap();
+            assert!(imported.ends_with(".hshader"));
+            assert_eq!(
+                fs::read(root.join("shaderpacks").join(imported)).unwrap(),
+                fs::read(&native).unwrap()
+            );
+        }
+
+        let classic = root.join("classic.zip");
+        make_zip(&classic, &[("shaders/main.fsh", b"void main(){}")]);
+        let imported = import_shader_pack(&classic, &root, "Classic.zip").unwrap();
+        assert_eq!(imported, "classic.zip");
+        assert_eq!(
+            fs::read(root.join("shaderpacks").join(imported)).unwrap(),
+            fs::read(&classic).unwrap()
+        );
+        for path in [&classic, &root.join("world.zip")] {
+            if path != &classic {
+                make_zip(path, &[("level.dat", b"world")]);
+            }
+            assert!(
+                classify_staged_file(path, "bad.hshader", &root)
+                    .unwrap_err()
+                    .contains(ERR_SHADER_MANIFEST)
+            );
+            assert!(
+                import_shader_pack(path, &root, "bad.hshader")
+                    .unwrap_err()
+                    .contains(ERR_SHADER_MANIFEST)
+            );
+        }
+
+        let nested = root.join("nested.zip");
+        make_zip(&nested, &[("pack/horizon-shaders.toml", b"schema = 1")]);
+        assert!(classify_staged_file(&nested, "nested.hshader", &root).is_err());
+        assert!(import_shader_pack(&nested, &root, "nested.hshader").is_err());
+        let unsafe_pack = root.join("unsafe.zip");
+        make_zip(
+            &unsafe_pack,
+            &[("horizon-shaders.toml", b"schema = 1"), ("../bad", b"x")],
+        );
+        assert!(classify_staged_file(&unsafe_pack, "unsafe.hshader", &root).is_err());
+        assert!(import_shader_pack(&unsafe_pack, &root, "unsafe.hshader").is_err());
+        let mixed_world = root.join("mixed-world.zip");
+        make_zip(
+            &mixed_world,
+            &[
+                ("horizon-shaders.toml", b"schema = 1"),
+                ("level.dat", b"world"),
+            ],
+        );
+        assert_eq!(
+            classify_staged_file(&mixed_world, "mixed.zip", &root)
+                .unwrap()
+                .kind,
+            crate::ImportKind::World
+        );
+        assert_eq!(
+            classify_staged_file(&mixed_world, "mixed.hshader", &root)
+                .unwrap()
+                .kind,
+            crate::ImportKind::ShaderPack
+        );
+        let mixed_mod = root.join("mixed-mod.zip");
+        make_zip(
+            &mixed_mod,
+            &[
+                ("horizon-shaders.toml", b"schema = 1"),
+                ("horizon-mod.toml", SAMPLE_WASM_MOD.as_bytes()),
+            ],
+        );
+        assert_eq!(
+            classify_staged_file(&mixed_mod, "mixed.zip", &root)
+                .unwrap()
+                .kind,
+            crate::ImportKind::Mod
+        );
+        assert_eq!(
+            classify_staged_file(&mixed_mod, "mixed.hshader", &root)
+                .unwrap()
+                .kind,
+            crate::ImportKind::ShaderPack
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    const SAMPLE_WASM_MOD: &str = r#"
+id = "demo_mod"
+name = "Demo Mod"
+version = "1.2.3"
+api = "0.2"
+capabilities = ["registries"]
+"#;
+
+    const SAMPLE_NATIVE_MOD: &str = r#"
+id = "native_mod"
+name = "Native Mod"
+version = "1.0.0"
+api = "0.2"
+capabilities = ["registries"]
+
+[native]
+game = "1.21.4"
+horizon = "0123456789abcdef0123456789abcdef01234567"
+mixins = "0123456789abcdef0123456789abcdef01234567"
+"#;
+
+    #[test]
+    fn classifies_staged_files_and_imports_mod() {
+        let root = scratch();
+
+        let hmod = root.join("demo.hmod");
+        make_zip(&hmod, &[("horizon-mod.toml", SAMPLE_WASM_MOD.as_bytes())]);
+        let staged_mod = classify_staged_file(&hmod, "Demo.hmod", &root).unwrap();
+        assert_eq!(staged_mod.kind, crate::ImportKind::Mod);
+        assert_eq!(staged_mod.detail, "Demo Mod 1.2.3");
+
+        let profile = root.join("profile");
+        let imported = import_mod(&hmod, &profile, "Demo.hmod").unwrap();
+        assert_eq!(imported.id, "demo_mod");
+        assert_eq!(imported.name, "Demo Mod");
+        assert!(profile.join("horizon-mods/demo_mod.hmod").is_file());
+        let list = horizon_mod_package::mod_list::ModList::load(&profile);
+        assert!(list.enabled.contains("demo_mod"));
+
+        let native_hmod = root.join("native.hmod");
+        make_zip(
+            &native_hmod,
+            &[
+                ("horizon-mod.toml", SAMPLE_NATIVE_MOD.as_bytes()),
+                (
+                    "Cargo.toml",
+                    b"[package]\nname='native_mod'\nversion='1.0.0'\n",
+                ),
+                ("src/lib.rs", b"pub fn init() {}"),
+            ],
+        );
+        let native_err = classify_staged_file(&native_hmod, "Native.hmod", &root).unwrap_err();
+        assert!(native_err.contains("Native-code mods"), "{native_err}");
+
+        let world = root.join("world.zip");
+        make_zip(&world, &[("MyWorld/level.dat", b"nbt")]);
+        assert_eq!(
+            classify_staged_file(&world, "world.zip", &root)
+                .unwrap()
+                .kind,
+            crate::ImportKind::World
+        );
+
+        let rp = root.join("rp.zip");
+        make_zip(&rp, &[("pack.mcmeta", b"{}")]);
+        assert_eq!(
+            classify_staged_file(&rp, "rp.zip", &root).unwrap().kind,
+            crate::ImportKind::ResourcePack
+        );
+
+        let sp = root.join("sp.zip");
+        make_zip(&sp, &[("shaders/main.fsh", b"")]);
+        assert_eq!(
+            classify_staged_file(&sp, "sp.zip", &root).unwrap().kind,
+            crate::ImportKind::ShaderPack
+        );
+
+        let layout = root.join("controls.json");
+        fs::write(&layout, br#"{"version":8}"#).unwrap();
+        assert_eq!(
+            classify_staged_file(&layout, "controls.json", &root)
+                .unwrap()
+                .kind,
+            crate::ImportKind::TouchLayout
+        );
+
+        assert!(classify_staged_file(&rp, "Addon.mcpack", &root).is_err());
+        assert!(classify_staged_file(&world, "World.mcworld", &root).is_err());
+
+        let slip = root.join("slip.zip");
+        make_zip(&slip, &[("../bad.txt", b"x"), ("pack.mcmeta", b"{}")]);
+        assert!(classify_staged_file(&slip, "slip.zip", &root).is_err());
+
+        // Finder's metadata folder is not a world, and an installed mod id is a replacement.
+        let finder = root.join("finder.zip");
+        make_zip(
+            &finder,
+            &[("__MACOSX/level.dat", b"x"), ("notes.txt", b"hi")],
+        );
+        assert!(classify_staged_file(&finder, "finder.zip", &root).is_err());
+        assert!(!staged_mod.replaces);
+        let replaced = classify_staged_file(&hmod, "Demo.hmod", &profile).unwrap();
+        assert!(replaced.replaces);
+
+        // Re-importing keeps the player's choice: a mod they turned off stays off.
+        let mut list = horizon_mod_package::mod_list::ModList::load(&profile);
+        list.enabled.remove("demo_mod");
+        list.save(&profile);
+        import_mod(&hmod, &profile, "Demo.hmod").unwrap();
+        let list = horizon_mod_package::mod_list::ModList::load(&profile);
+        assert!(!list.enabled.contains("demo_mod"));
+
+        let unknown = root.join("unknown.zip");
+        make_zip(&unknown, &[("notes.txt", b"hello")]);
+        assert!(classify_staged_file(&unknown, "unknown.zip", &root).is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn world_named_like_legacy_native_folder_is_still_a_world() {
+        let root = scratch();
+        for name in ["rust", "native"] {
+            let archive = root.join(format!("{name}.zip"));
+            make_zip(&archive, &[(&format!("{name}/level.dat"), b"nbt")]);
+            assert_eq!(
+                classify_staged_file(&archive, "world.zip", &root)
+                    .unwrap()
+                    .kind,
+                crate::ImportKind::World
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_hnmod_native_smod_jar_nested_and_broken_wasm_with_clear_errors() {
+        let root = scratch();
+        let profile = root.join("profile");
+
+        // .hnmod by extension and by legacy archive entries
+        let any_zip = root.join("legacy.bin");
+        make_zip(&any_zip, &[("horizon-native.json", b"{}")]);
+        for name in ["zoom-2.0.0.hnmod", "Zoom.HNMOD"] {
+            let e1 = import_mod(&any_zip, &profile, name).unwrap_err();
+            assert!(e1.contains(".hnmod"), "{e1}");
+            let e2 = classify_staged_file(&any_zip, name, &profile).unwrap_err();
+            assert!(e2.contains(".hnmod"), "{e2}");
+        }
+        let legacy_named_hmod = root.join("legacy_hmod.bin");
+        make_zip(&legacy_named_hmod, &[("rust/src/lib.rs", b"fn x() {}")]);
+        let e = import_mod(&legacy_named_hmod, &profile, "legacy.hmod").unwrap_err();
+        assert!(e.contains(".hnmod"), "{e}");
+        let e = classify_staged_file(&legacy_named_hmod, "legacy.hmod", &profile).unwrap_err();
+        assert!(e.contains(".hnmod"), "{e}");
+
+        // Valid [native] .hmod and older/unknown-field [native] .hmod
+        let native_hmod = root.join("native.hmod");
+        make_zip(
+            &native_hmod,
+            &[
+                ("horizon-mod.toml", SAMPLE_NATIVE_MOD.as_bytes()),
+                (
+                    "Cargo.toml",
+                    b"[package]\nname='native_mod'\nversion='1.0.0'\n",
+                ),
+                ("src/lib.rs", b"pub fn init() {}"),
+            ],
+        );
+        let e = import_mod(&native_hmod, &profile, "native.hmod").unwrap_err();
+        assert!(e.contains("Native-code mods"), "{e}");
+
+        let old_native = root.join("old_native.hmod");
+        make_zip(
+            &old_native,
+            &[(
+                "horizon-mod.toml",
+                br#"
+id = "old_native"
+name = "Old Native"
+version = "1.0.0"
+api = "0.2"
+capabilities = ["registries"]
+
+[native] # comment
+game = "26.1"
+legacy_field = true
+"#,
+            )],
+        );
+        let e = import_mod(&old_native, &profile, "old_native.hmod").unwrap_err();
+        assert!(e.contains("Native-code mods"), "{e}");
+        let e = classify_staged_file(&old_native, "old_native.hmod", &profile).unwrap_err();
+        assert!(e.contains("Native-code mods"), "{e}");
+
+        // Sunrise .smod by extension and by sunrise-mod.toml
+        let smod = root.join("mod.smod");
+        make_zip(&smod, &[("sunrise-mod.toml", b"id = 'x'")]);
+        assert!(
+            import_mod(&smod, &profile, "mod.smod")
+                .unwrap_err()
+                .contains(".smod")
+        );
+        assert!(
+            classify_staged_file(&smod, "mod.smod", &profile)
+                .unwrap_err()
+                .contains(".smod")
+        );
+        assert!(
+            import_mod(&smod, &profile, "mod.zip")
+                .unwrap_err()
+                .contains(".smod")
+        );
+        assert!(
+            classify_staged_file(&smod, "mod.zip", &profile)
+                .unwrap_err()
+                .contains(".smod")
+        );
+
+        // Java .jar
+        assert!(
+            import_mod(&smod, &profile, "sodium.jar")
+                .unwrap_err()
+                .contains(".jar")
+        );
+        assert!(
+            classify_staged_file(&smod, "sodium.jar", &profile)
+                .unwrap_err()
+                .contains(".jar")
+        );
+
+        // Nested horizon-mod.toml
+        let nested = root.join("nested.hmod");
+        make_zip(
+            &nested,
+            &[("my_mod/horizon-mod.toml", SAMPLE_WASM_MOD.as_bytes())],
+        );
+        assert!(
+            import_mod(&nested, &profile, "nested.hmod")
+                .unwrap_err()
+                .contains("root of the archive")
+        );
+        assert!(
+            classify_staged_file(&nested, "nested.hmod", &profile)
+                .unwrap_err()
+                .contains("root of the archive")
+        );
+
+        // Broken [wasm] .hmod (missing mod.wasm)
+        let broken_wasm = root.join("broken_wasm.hmod");
+        let sha = "0".repeat(128);
+        let manifest = format!(
+            "id = \"broken_wasm\"\nname = \"Broken\"\nversion = \"1.0.0\"\napi = \"0.2\"\ncapabilities = [\"registries\"]\n[wasm]\nsha512 = \"{sha}\"\ntoolchain = \"1.99.1 abc\"\n"
+        );
+        make_zip(&broken_wasm, &[("horizon-mod.toml", manifest.as_bytes())]);
+        let e = import_mod(&broken_wasm, &profile, "broken.hmod").unwrap_err();
+        assert!(e.contains("Invalid mod package"), "{e}");
+        let e = classify_staged_file(&broken_wasm, "broken.hmod", &profile).unwrap_err();
+        assert!(e.contains("Invalid mod package"), "{e}");
+
+        // Valid content .hmod still imports cleanly
+        let content_hmod = root.join("content.hmod");
+        make_zip(
+            &content_hmod,
+            &[
+                ("horizon-mod.toml", SAMPLE_WASM_MOD.as_bytes()),
+                ("assets/demo_mod/lang/en_us.json", b"{}"),
+            ],
+        );
+        let ok = import_mod(&content_hmod, &profile, "content.hmod").unwrap();
+        assert_eq!(ok.id, "demo_mod");
+        assert_eq!(ok.name, "Demo Mod");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+}

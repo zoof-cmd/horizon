@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.zoofcmd.armorizon.dev"
+    android:versionCode="1"
+    android:versionName="0.1.0-dev">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Active link DNS servers for _minecraft._tcp SRV lookup (ArmorizonActivity.dnsServers). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Wi-Fi drops incoming multicast unless a lock is held: LAN worlds announce themselves
+         that way (ArmorizonActivity.multicast). -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Buzzes for a block broken or a hit taken (ArmorizonActivity.vibrate). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Android 11+ hides other apps' activities unless asked for: the file picker for a skin
+         (ArmorizonActivity.pickSkin) or imports (ArmorizonActivity.pickImport). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <data android:mimeType="image/png" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <data android:mimeType="application/zip" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
+    <application
+        android:label="Armorizon Dev"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+        android:allowBackup="false"
+        android:debuggable="true"
+        android:extractNativeLibs="true"
+        android:hasCode="true">
+        <!-- NativeActivity plus what the NDK cannot do (java/, ArmorizonActivity). One instance:
+             the home-screen icon brings the running launcher or game back instead of starting a
+             second one, which would end the process (a restart's task has no launcher intent). -->
+        <activity
+            android:name="io.github.zoofcmd.armorizon.ArmorizonActivity"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|uiMode|smallestScreenSize|density"
+            android:exported="true"
+            android:screenOrientation="sensorLandscape">
+            <meta-data android:name="android.app.lib_name" android:value="armorizon" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Packs, worlds, shader packs and mods opened with or shared to Armorizon. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.hmod" />
+                <data android:pathPattern=".*\\..*\\.hmod" />
+                <data android:pathPattern=".*\\..*\\..*\\.hmod" />
+                <data android:pathPattern=".*\\.hshader" />
+                <data android:pathPattern=".*\\..*\\.hshader" />
+                <data android:pathPattern=".*\\..*\\..*\\.hshader" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+        </activity>
+        <!-- Serves a diagnostic ZIP to the app the player shares it with (java/,
+             DiagnosticsProvider); the authority is the package's, rewritten for release. -->
+        <provider
+            android:name="io.github.zoofcmd.armorizon.DiagnosticsProvider"
+            android:authorities="io.github.zoofcmd.armorizon.dev.diagnostics"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <!-- Between the launcher's process and the game's: waits for one to end, starts the
+             other (java/, RestartActivity). -->
+        <activity
+            android:name="io.github.zoofcmd.armorizon.RestartActivity"
+            android:process=":restart"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+    </application>
+</manifest>

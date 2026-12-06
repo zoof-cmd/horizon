@@ -2079,9 +2079,18 @@ struct RemoteUseWorld<'g, 'a>(&'g mut Game<'a>, mod_api::InteractionAttempt);
 
 impl horizon_client::interaction_input::TargetUseWorld for RemoteUseWorld<'_, '_> {
     fn use_entity(&mut self) -> bool {
+        // Armorizon: a raised touch shield goes straight to the shield (`touch_world`).
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.0.pad.touch_shield {
+            return false;
+        }
         self.0.remote_use_entity(Hand::Main)
     }
     fn use_block(&mut self) -> bool {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.0.pad.touch_shield {
+            return false;
+        }
         self.0.remote_use_block(Hand::Main)
     }
     fn use_item(&mut self) {

@@ -44,6 +44,9 @@ impl Game<'_> {
                     let hdr = result.as_ref().ok()?.hdr_path.as_deref()?;
                     Some(super::chat::screenshot_saved_line(&path, Some(hdr)))
                 });
+                if result.is_ok() {
+                    horizon_client_render::android_runtime::save_screenshot(&path.to_string_lossy());
+                }
                 self.ui.screenshot_messages.insert(0, path);
                 let result = result.map(|saved| saved.size);
                 self.finish_screenshot(&result, message);

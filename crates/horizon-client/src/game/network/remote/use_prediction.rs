@@ -482,6 +482,14 @@ impl Game<'_> {
     /// the main hand's item, then the off hand's turn (its block, its item).
     /// The server does each packet's part with that packet's hand only.
     pub(super) fn remote_use_hands_body(&mut self, attempt: mod_api::InteractionAttempt) {
+        // Armorizon: a raised touch shield uses the hand holding it, and nothing else.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Some(hand) = self.touch_shield_hand() {
+            if self.remote_use_item(hand) {
+                self.heights.item_used(hand);
+            }
+            return;
+        }
         // Nothing in the crosshair: an empty hand's click is heard, by mods only.
         let miss = mod_api::__private::listened(mod_api::HookId::RightClickEmpty)
             && !self.entity_targeted()

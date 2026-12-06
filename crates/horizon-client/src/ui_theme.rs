@@ -11,7 +11,11 @@
 //! function draws and hit-tests, so they never disagree.
 use crate::hud::{HudAtlas, HudBatch, Rect};
 use ab_glyph::{Font as _, FontRef, PxScale, ScaleFont as _};
-use std::{cell::RefCell, collections::HashMap, path::Path};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::Path,
+};
 
 /// A Horizon-only preference from `horizon.txt` beside `options.txt`
 /// (`key:value` lines), so vanilla's options file stays exactly as vanilla
@@ -198,6 +202,54 @@ struct Cache {
 }
 thread_local! {
     static CACHE: RefCell<Option<Cache>> = const { RefCell::new(None) };
+    static PIXEL_FONT: Cell<bool> = const { Cell::new(false) };
+    static MIN_DENSITY: Cell<f32> = const { Cell::new(1.0) };
+}
+/// Armorizon: the smallest density `Ui` draws at, the display's own (a phone's ~2.6), so a
+/// phone's launcher has its native apps' size, not a 1040x700 window's squeezed onto it.
+pub fn set_min_density(density: f32) {
+    MIN_DENSITY.with(|d| d.set(density));
+}
+/// Whether `Ui` draws text with the resource pack's pixel bitmap font instead of the modern
+/// TrueType faces (default: `false`, modern font).
+pub fn pixel_font() -> bool {
+    PIXEL_FONT.with(Cell::get)
+}
+/// Toggle between the modern TrueType faces (`false`) and Minecraft's pixel bitmap font (`true`).
+pub(crate) fn set_pixel_font(pixel: bool) {
+    PIXEL_FONT.with(|flag| flag.set(pixel));
+}
+const LAUNCHER_FONT_KEY: &str = "launcherFont";
+/// Load the persisted launcher font choice from `dir/horizon.txt` (`pixel` vs `modern`).
+pub(crate) fn load_pixel_font_pref(dir: &Path) -> bool {
+    let pixel = preference(dir, LAUNCHER_FONT_KEY).is_some_and(|v| v.eq_ignore_ascii_case("pixel"));
+    set_pixel_font(pixel);
+    pixel
+}
+/// Apply and persist the launcher font choice to `dir/horizon.txt`, preserving other preferences.
+pub(crate) fn save_pixel_font_pref(dir: &Path, pixel: bool) {
+    set_pixel_font(pixel);
+    set_preference(
+        dir,
+        LAUNCHER_FONT_KEY,
+        Some(if pixel { "pixel" } else { "modern" }),
+    );
+}
+/// Whether this atlas has loaded the resource pack's pixel bitmap font (prepared 26.3 files exist).
+pub fn pack_font_ready(atlas: &HudAtlas) -> bool {
+    atlas.font.glyph('A').rect.is_some()
+}
+/// Whether the bundled modern faces cover every non-whitespace character in `text`.
+pub fn bundled_font_covers(text: &str) -> bool {
+    let Some(fonts) = Fonts::load() else {
+        return true;
+    };
+    text.chars().all(|ch| {
+        ch.is_whitespace()
+            || [Face::Regular, Face::Medium, Face::SemiBold, Face::Mono]
+                .into_iter()
+                .all(|face| fonts.face(face).glyph_id(ch).0 != 0)
+    })
 }
 /// Reloaded atlases can occupy the same address with empty run-time slots.
 pub fn reset_atlas() {
@@ -386,6 +438,16 @@ const FIT_STEPS: usize = 8;
 fn pack_scale(px: f32) -> f32 {
     (px * PACK_LINE_PER_PX / PACK_LINE).round().max(1.0)
 }
+/// `text` without `§` formatting codes, with Arabic letters shaped and RTL runs visually ordered
+/// (borrowed without allocating on plain LTR text).
+fn visual_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('§') {
+        let stripped: String = unformatted(text).collect();
+        std::borrow::Cow::Owned(crate::bidi::visual_str(&stripped).into_owned())
+    } else {
+        crate::bidi::visual_str(text)
+    }
+}
 /// `text` laid out in the resource pack's own font, `px` physical pixels in size: what the
 /// overlays draw when `menu_style` gives them no fonts (vanilla's look), so the on-screen
 /// keyboard's keys keep their labels. Returns the advance and emits the glyph quads, as
@@ -401,8 +463,9 @@ fn pack_layout(
     let gui = pack_scale(px);
     let ascent = PACK_ASCENT * gui;
     let baseline = line.map(|l| ((l * density - PACK_LINE * gui) / 2.0 + ascent).round());
+    let visual = visual_text(text);
     let mut pen = 0.0;
-    for ch in unformatted(text) {
+    for ch in visual.chars() {
         let g = atlas.font.glyph(ch);
         if let (Some(base), Some(rect)) = (baseline, g.rect) {
             emit(
@@ -422,7 +485,10 @@ impl<'a> Ui<'a> {
     pub fn new(atlas: &'a HudAtlas, batch: &'a mut HudBatch, cursor: (f32, f32)) -> Self {
         let scale = batch.scale;
         let (pw, ph) = (batch.width * scale, batch.height * scale);
-        let density = (pw / 1040.0).min(ph / 700.0).clamp(1.0, 4.0);
+        let density = (pw / 1040.0)
+            .min(ph / 700.0)
+            .max(MIN_DENSITY.with(Cell::get))
+            .clamp(1.0, 4.0);
         Self {
             atlas,
             w: pw / density,
@@ -562,19 +628,30 @@ impl<'a> Ui<'a> {
         mut emit: impl FnMut(f32, f32, f32, f32, Rect),
     ) -> f32 {
         with_cache(atlas, |c| {
+            if pixel_font() && pack_font_ready(atlas) {
+                return pack_layout(atlas, density, line, px, text, &mut emit);
+            }
+            if c.fonts.is_none() {
+                return pack_layout(atlas, density, line, px, text, &mut emit);
+            }
+            let visual = visual_text(text);
             let (ascent, descent, scale, all_pack) = {
-                let Some(fonts) = &c.fonts else {
-                    return pack_layout(atlas, density, line, px, text, &mut emit);
-                };
+                let fonts = c.fonts.as_ref().unwrap();
                 let scale = fonts.scale(face, px);
                 let f = fonts.face(face).as_scaled(scale);
                 let (ascent, descent) = (f.ascent(), f.descent());
-                let all_pack = unformatted(text).all(|ch| {
-                    (!ch.is_whitespace() && fonts.face(face).glyph_id(ch).0 == 0)
-                        .then(|| atlas.font.glyph(ch))
-                        .filter(|g| g.rect.is_some() || g.right <= 0.0)
-                        .is_some()
-                });
+                // Only private-use picture titles draw at fixed GUI scale; real Unicode text in
+                // non-Geist scripts (CJK, Arabic, Hindi, ...) scales with Geist's line height so
+                // headings, captions and `Ui::fit` shrink cleanly.
+                let all_pack = !visual.is_empty()
+                    && visual.chars().all(|ch| {
+                        let pua = ('\u{E000}'..='\u{F8FF}').contains(&ch)
+                            || ('\u{F0000}'..='\u{10FFFF}').contains(&ch);
+                        (pua && fonts.face(face).glyph_id(ch).0 == 0)
+                            .then(|| atlas.font.glyph(ch))
+                            .filter(|g| g.rect.is_some() || g.right <= 0.0)
+                            .is_some()
+                    });
                 (ascent, descent, scale, all_pack)
             };
             let baseline =
@@ -585,7 +662,7 @@ impl<'a> Ui<'a> {
                 (ascent - descent) / 9.0
             };
             let (mut pen, mut prev) = (0.0, None);
-            for ch in unformatted(text) {
+            for ch in visual.chars() {
                 let is_pack = !ch.is_whitespace()
                     && c.fonts
                         .as_ref()
@@ -651,7 +728,9 @@ impl<'a> Ui<'a> {
         if wide <= room || wide <= 0.0 {
             return size;
         }
-        if with_cache(self.atlas, |c| c.fonts.is_none()) {
+        if (pixel_font() && pack_font_ready(self.atlas))
+            || with_cache(self.atlas, |c| c.fonts.is_none())
+        {
             let px = (size * self.density * 4.0).round() / 4.0;
             let scale = pack_scale(px);
             let fits = (room / (wide / scale)).floor().clamp(1.0, scale);
@@ -773,14 +852,14 @@ fn wordmark(atlas: &HudAtlas, batch: &mut HudBatch) {
     let small = (size * 0.25).clamp(micro(), 18.0);
     let block = size * 1.45 + small * 0.6 + small * 1.5;
     let top = (ui.h - block) / 2.0;
-    ui.text_centered(Face::SemiBold, size, ui.w / 2.0, top, BOOT_TEXT, "Horizon");
+    ui.text_centered(Face::SemiBold, size, ui.w / 2.0, top, BOOT_TEXT, "Armorizon");
     ui.text_centered(
         Face::Mono,
         small,
         ui.w / 2.0,
         top + size * 1.45 + small * 0.6,
         BOOT_LOG,
-        "Rust based minecraft client",
+        "Built on Horizon",
     );
     ui.finish();
 }

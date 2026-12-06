@@ -28,6 +28,11 @@ pub fn prepare() -> Startup {
     let result: crate::Result<_> = (|| {
         let mut command = std::process::Command::new(std::env::current_exe()?);
         command.args(std::env::args_os().skip(1));
+        // Armorizon: a launcher that can't give the process arguments (Android's) hands them
+        // over here, one to a line.
+        if let Ok(extra) = std::env::var("HORIZON_EXTRA_ARGS") {
+            command.args(extra.lines());
+        }
         let launch = LaunchArguments::for_command(&command)?;
         let options = game::Options::validate(launch.clone())?;
         Ok((launch, options))
@@ -41,6 +46,8 @@ pub fn prepare() -> Startup {
     };
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let capture = horizon_mod_package::holder::acquire(&launch);
+    // The holder exists on the desktop platforms only (horizon-mod-package's `holder`); elsewhere
+    // (Android, iOS) the game starts without its output capture.
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let capture = None;
     Startup {

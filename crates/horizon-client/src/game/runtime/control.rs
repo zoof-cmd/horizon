@@ -345,7 +345,7 @@ impl Game<'_> {
             Screen::Social => self.social_type(text),
             Screen::BlockEditor => self.block_editor_type(text),
             Screen::DebugOptions => self.debug_options_type(text),
-            Screen::Options => self.ui.options.type_text(&self.gui.atlas, text),
+            Screen::Options => self.options_type(text),
             // The port, or the game rules' search and number boxes.
             Screen::WorldOptions => self.world_options_text(Some(text)),
             Screen::Inventory | Screen::Creative if self.mod_browser_typing() => {
@@ -1696,7 +1696,8 @@ impl Game<'_> {
                 // The world's resolution scale in percent, Dynamic Resolution's where it is on.
                 "resolution_scale": super::frame_autotune::world_scale(
                     &self.settings.horizon,
-                    &self.dynamic_resolution
+                    &self.dynamic_resolution,
+                    self.active_shader_scale_cap(),
                 ),
                 "dynamic_resolution": self.settings.horizon.dynamic_resolution,
                 "gpu_frame": r.gpu_frame(),

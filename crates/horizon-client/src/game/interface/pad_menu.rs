@@ -380,7 +380,7 @@ impl Game<'_> {
                 | Screen::Creative
                 | Screen::Stats
                 | Screen::Advancements
-        ) || (self.screen == Screen::Options && self.ui.options.page() == Page::Packs)
+        ) || (self.screen == Screen::Options && self.ui.options.page().is_pack_screen())
     }
 
     pub(super) fn pad_focus_mode(&self) -> bool {

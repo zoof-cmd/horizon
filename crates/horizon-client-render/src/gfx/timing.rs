@@ -12,9 +12,10 @@
 //! Resolved in the frame itself, the end was mostly the one an earlier frame
 //! left in the query, and frames read about 0.01 ms.
 use std::sync::{
-    Arc,
-    atomic::{AtomicU8, Ordering},
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
 };
+use std::time::{Duration, Instant};
 
 /// Frames in flight at once; on Metal a slot is busy for about five frames.
 const SLOTS: usize = 8;
@@ -271,6 +272,121 @@ impl GpuTimer {
     }
 }
 
+/// A stand-in for `GpuTimer` on a GPU that offers no timestamp queries (the Mali-G57's Vulkan
+/// queue reports none): each frame's time from its submission until the queue reports its work
+/// done. A helper thread polls the device (`POLL_EVERY`) while frames are outstanding, so the
+/// completion is seen within `POLL_EVERY` rather than at the next frame's poll.
+///
+/// ponytail: an estimate, not a measurement. It also counts time the GPU spends waiting for the
+/// swapchain image and for the display, so it reads high when frames are paced by vsync; Dynamic
+/// Resolution then errs toward a lower scale. It also reads up to `POLL_EVERY` late (2 ms, the
+/// price of not waking the CPU more often). Per-pass timestamps are the upgrade path where a
+/// GPU has them (`GpuTimer`).
+pub struct SubmitTimer {
+    shared: Arc<Shared>,
+    helper: std::thread::Thread,
+    frame: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Shared {
+    /// Frames submitted whose completion has not been seen yet.
+    outstanding: AtomicUsize,
+    stop: AtomicBool,
+    done: Mutex<Done>,
+}
+
+#[derive(Default)]
+struct Done {
+    last: Option<Instant>,
+    times: Vec<f32>,
+}
+
+/// How often the helper polls while a frame is outstanding. A poll costs the thread about 80 us
+/// on a phone, so the period sets its CPU share: 300 us read 9% of a core, 1 ms 7%. 2 ms puts a
+/// completion within 2 ms of the true time, small against a 16 to 22 ms frame.
+const POLL_EVERY: Duration = Duration::from_millis(2);
+/// Sample 1 frame in 4 so Dynamic Resolution still tracks scene medians while cutting helper CPU
+/// polling by ~4x (roadmap P2c).
+const SUBMIT_SAMPLE_EVERY: usize = 4;
+
+fn should_sample_submit(frame: usize) -> bool {
+    frame.is_multiple_of(SUBMIT_SAMPLE_EVERY)
+}
+
+/// Milliseconds the GPU spent on a frame submitted at `submitted` and finished at `done`: a
+/// frame that waited in the queue behind `previous` (the frame before it, finished at that
+/// time) only counts from there.
+pub(super) fn busy_ms(submitted: Instant, previous: Option<Instant>, done: Instant) -> f32 {
+    let start = previous.map_or(submitted, |previous| previous.max(submitted));
+    done.saturating_duration_since(start).as_secs_f32() * 1000.0
+}
+
+impl SubmitTimer {
+    pub fn new(device: &wgpu::Device) -> Option<Self> {
+        let shared = Arc::new(Shared::default());
+        let (device, state) = (device.clone(), shared.clone());
+        let helper = std::thread::Builder::new()
+            .name("Frame completion".into())
+            .spawn(move || {
+                while !state.stop.load(Ordering::Acquire) {
+                    if state.outstanding.load(Ordering::Acquire) == 0 {
+                        std::thread::park();
+                        continue;
+                    }
+                    if device.poll(wgpu::PollType::Poll).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(POLL_EVERY);
+                }
+            })
+            .ok()?
+            .thread()
+            .clone();
+        Some(Self {
+            shared,
+            helper,
+            frame: AtomicUsize::new(0),
+        })
+    }
+    /// After the frame's submission.
+    pub fn submitted(&self, queue: &wgpu::Queue) {
+        let shared = self.shared.clone();
+        if !should_sample_submit(self.frame.fetch_add(1, Ordering::Relaxed)) {
+            queue.on_submitted_work_done(move || {
+                let mut done = shared.done.lock().unwrap_or_else(|e| e.into_inner());
+                done.last = Some(Instant::now());
+            });
+            return;
+        }
+        let submitted = Instant::now();
+        shared.outstanding.fetch_add(1, Ordering::AcqRel);
+        queue.on_submitted_work_done(move || {
+            let now = Instant::now();
+            let mut done = shared.done.lock().unwrap_or_else(|e| e.into_inner());
+            let ms = busy_ms(submitted, done.last, now);
+            done.last = Some(now);
+            if done.times.len() < 64 {
+                done.times.push(ms);
+            }
+            shared.outstanding.fetch_sub(1, Ordering::AcqRel);
+        });
+        self.helper.unpark();
+    }
+    /// GPU milliseconds of frames seen finished since the last call, oldest first.
+    pub fn collect(&self, out: &mut Vec<f32>) {
+        let mut done = self.shared.done.lock().unwrap_or_else(|e| e.into_inner());
+        out.append(&mut done.times);
+    }
+}
+
+impl Drop for SubmitTimer {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        self.helper.unpark();
+    }
+}
+
 /// The end marker's pipeline for a `format` target, every write masked.
 pub(super) fn end_pipeline(
     device: &wgpu::Device,
@@ -307,6 +423,26 @@ pub(super) fn end_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_queued_behind_another_counts_from_its_finish() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // Alone on the GPU: submission to finish.
+        assert_eq!(busy_ms(at(0), None, at(8)), 8.0);
+        assert_eq!(busy_ms(at(20), Some(at(8)), at(30)), 10.0);
+        // Queued: the one before it finished at 25 ms, after this was submitted at 20.
+        assert_eq!(busy_ms(at(20), Some(at(25)), at(40)), 15.0);
+        // A clock that reads earlier than the start never goes negative.
+        assert_eq!(busy_ms(at(20), None, at(10)), 0.0);
+    }
+
+    #[test]
+    fn submit_timer_samples_one_frame_in_four() {
+        for frame in 0..12 {
+            assert_eq!(should_sample_submit(frame), frame % 4 == 0);
+        }
+    }
 
     fn mapped_timer() -> Option<(wgpu::Device, wgpu::Queue, GpuTimer)> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();

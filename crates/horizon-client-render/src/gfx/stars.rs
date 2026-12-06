@@ -71,6 +71,9 @@ struct Uniform {
 pub(super) struct Stars {
     pipeline: wgpu::RenderPipeline,
     pipeline_after_solid: wgpu::RenderPipeline,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    linear: bool,
     group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     vertices: Option<wgpu::Buffer>,
@@ -80,6 +83,71 @@ pub(super) struct Stars {
 }
 
 impl Stars {
+    fn with_pipeline_descriptor<R>(
+        layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        format: wgpu::TextureFormat,
+        linear: bool,
+        label: &str,
+        entry_point: &str,
+        depth_compare: wgpu::CompareFunction,
+        build: impl FnOnce(&wgpu::RenderPipelineDescriptor<'_>) -> R,
+    ) -> R {
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3];
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: 12,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &attributes,
+        })];
+        let constants = super::linear_blend::frame_constants(format, linear);
+        let targets = [Some(wgpu::ColorTargetState {
+            format,
+            blend: Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::REPLACE,
+            }),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let descriptor = wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                buffers: &buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(depth_compare),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_stars"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &constants,
+                    ..Default::default()
+                },
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        };
+        build(&descriptor)
+    }
+
     /// The stars onto a frame of `format`, holding linear light when `linear`.
     pub(super) fn new(
         device: &wgpu::Device,
@@ -123,58 +191,17 @@ impl Stars {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3];
         let make_pipeline = |label, depth_compare| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_stars"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 12,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &attributes,
-                    })],
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(depth_compare),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_stars"),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &super::linear_blend::frame_constants(format, linear),
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        // RenderPipelines.STARS: the celestial blend (src alpha, one), with the
-                        // colour premultiplied in fs_stars.
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                            alpha: wgpu::BlendComponent::REPLACE,
-                        }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            Self::with_pipeline_descriptor(
+                &pipeline_layout,
+                &shader,
+                format,
+                linear,
+                label,
+                "vs_stars",
+                depth_compare,
+                |descriptor| device.create_render_pipeline(descriptor),
+            )
         };
         let pipeline = make_pipeline("Stars", wgpu::CompareFunction::Always);
         let pipeline_after_solid =
@@ -182,6 +209,9 @@ impl Stars {
         Self {
             pipeline,
             pipeline_after_solid,
+            shader,
+            pipeline_layout,
+            linear,
             group,
             uniform,
             vertices: None,
@@ -207,6 +237,25 @@ impl Stars {
         }
         self.count = triangles.len() as u32;
         self.needs_mesh = false;
+    }
+
+    /// The stars at the far plane, for the sky drawn after solid terrain (`late_sky`). None
+    /// where the device refuses it.
+    pub(super) fn late_pipeline(
+        &self,
+        kept: &super::reuse::On<'_>,
+        format: wgpu::TextureFormat,
+    ) -> Option<wgpu::RenderPipeline> {
+        Self::with_pipeline_descriptor(
+            &self.pipeline_layout,
+            &self.shader,
+            format,
+            self.linear,
+            "Late stars",
+            "vs_stars_late",
+            wgpu::CompareFunction::GreaterEqual,
+            |descriptor| kept.try_create_render_pipeline(descriptor),
+        )
     }
 
     /// This frame's sky rotation (camera-relative world from star space,
@@ -276,14 +325,25 @@ impl Stars {
 
     #[horizon_mod_api_macros::replaceable]
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_through(
+            pass,
+            if self.use_after_solid {
+                &self.pipeline_after_solid
+            } else {
+                &self.pipeline
+            },
+        );
+    }
+
+    pub(super) fn draw_through(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+    ) {
         let Some(vertices) = &self.vertices else {
             return;
         };
-        pass.set_pipeline(if self.use_after_solid {
-            &self.pipeline_after_solid
-        } else {
-            &self.pipeline
-        });
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.group, &[]);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.draw(0..self.count, 0..1);

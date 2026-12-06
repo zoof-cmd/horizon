@@ -72,7 +72,7 @@ pub(crate) fn native_only_hook(name: &str) -> Option<&'static str> {
 use horizon_mod_package::dependencies;
 use horizon_mod_package::manifest::Manifest;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// One wasm mod as installed: its manifest and its checked `mod.wasm`.
@@ -487,7 +487,7 @@ pub fn load_installed(
     let game_dir = &launch.context.game_dir;
     let dev = &launch.context.dev_mods;
     let budget = compile_budget::CompileBudget::read(launch, player_dir);
-    let mut cache = module_cache::ModuleCache::new(game_dir.join(module_cache::CACHE_DIR));
+    let mut cache = module_cache::ModuleCache::new(cache_root(game_dir));
     if let Ok(budget) = budget.as_ref() {
         cache.budget = *budget;
     }
@@ -585,9 +585,12 @@ pub fn load_installed(
             ..Loaded::default()
         },
         Ok(_) => {
-            let std = std::env::current_exe()
-                .ok()
-                .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok());
+            let std = std_member_path(
+                std::env::current_exe().ok(),
+                std::env::var_os(STD_MEMBER_ENV),
+                cfg!(target_os = "android"),
+            )
+            .and_then(|path| std::fs::read(path).ok());
             load_available_std(
                 std.as_deref(),
                 packages,
@@ -610,6 +613,116 @@ pub fn load_installed(
             .collect(),
     );
     loaded
+}
+
+const STD_MEMBER: &str = "horizon-wasm-std.wasm";
+/// Names the std member's file on Android, where `current_exe()` is Android's `app_process64`:
+/// the app writes the member it carries into its files folder and sets this.
+const STD_MEMBER_ENV: &str = "HORIZON_WASM_STD";
+
+/// Where the game's std member is: beside the executable, or on Android where `env` names it.
+fn std_member_path(
+    exe: Option<PathBuf>,
+    env: Option<std::ffi::OsString>,
+    android: bool,
+) -> Option<PathBuf> {
+    if android {
+        env.map(PathBuf::from)
+    } else {
+        exe.map(|exe| exe.with_file_name(STD_MEMBER))
+    }
+}
+
+fn selected_wasm_packages(
+    game_dir: &Path,
+) -> Vec<horizon_mod_package::selection::SelectedPackage> {
+    let enabled = horizon_mod_package::mod_list::ModList::load(game_dir).enabled;
+    horizon_mod_package::selection::content_packages(game_dir, &enabled, &[])
+        .filter(|selected| selected.package.manifest.wasm.is_some())
+        .collect()
+}
+
+fn current_std_path() -> Option<PathBuf> {
+    std_member_path(
+        std::env::current_exe().ok(),
+        std::env::var_os(STD_MEMBER_ENV),
+        cfg!(target_os = "android"),
+    )
+}
+
+fn cache_root(game_dir: &Path) -> PathBuf {
+    #[cfg(target_os = "android")]
+    if let Some(home) = std::env::var_os("HORIZON_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(module_cache::CACHE_DIR);
+    }
+    game_dir.join(module_cache::CACHE_DIR)
+}
+
+fn installed_needs_compile_with(game_dir: &Path, std_path: Option<PathBuf>) -> bool {
+    let packages = selected_wasm_packages(game_dir);
+    if packages.is_empty() {
+        return false;
+    }
+    let Some(std) = std_path.and_then(|path| std::fs::read(path).ok()) else {
+        return false;
+    };
+    let Ok(engine) = runtime::engine() else {
+        return false;
+    };
+    let cache_dir = cache_root(game_dir);
+    let has_cached = |bytes: &[u8]| {
+        cache_dir
+            .join(format!("{}.cwasm", module_cache::ModuleCache::key(&engine, bytes)))
+            .is_file()
+    };
+    if !has_cached(&std) {
+        return true;
+    }
+    packages.iter().any(|selected| {
+        selected
+            .package
+            .wasm(&selected.path)
+            .is_ok_and(|wasm| !has_cached(&wasm))
+    })
+}
+
+fn precompile_installed_with(
+    game_dir: &Path,
+    std_path: Option<PathBuf>,
+    cache: module_cache::ModuleCache,
+) {
+    let packages = selected_wasm_packages(game_dir);
+    if packages.is_empty() {
+        return;
+    }
+    let Some(std) = std_path.and_then(|path| std::fs::read(path).ok()) else {
+        return;
+    };
+    let Ok(engine) = runtime::engine() else {
+        return;
+    };
+    let _ = cache.load_or_compile(&engine, &std);
+    for selected in &packages {
+        if let Ok(wasm) = selected.package.wasm(&selected.path) {
+            let _ = cache.load_or_compile(&engine, &wasm);
+        }
+    }
+}
+
+/// Whether `game_dir` has any enabled wasm mod whose compiled module (or the shared std module)
+/// is missing from `.horizon-cache/wasm`.
+pub fn installed_needs_compile(game_dir: &Path) -> bool {
+    installed_needs_compile_with(game_dir, current_std_path())
+}
+
+/// Precompiles the shared std module and every enabled wasm mod in `game_dir` into
+/// `.horizon-cache/wasm` so launching the game deserializes them without waiting.
+pub fn precompile_installed(game_dir: &Path) {
+    precompile_installed_with(
+        game_dir,
+        current_std_path(),
+        module_cache::ModuleCache::new(cache_root(game_dir)),
+    );
 }
 
 /// Loaded wasm entries are installed in the same dispatch list as native entries.
@@ -875,6 +988,70 @@ mod tests {
         assert!(reason.contains("stage 4b"));
         assert_eq!(native_only_hook("entity_tick_pre"), None);
         assert_eq!(native_only_hook("alter_ground"), None);
+    }
+
+    #[test]
+    fn the_std_member_is_beside_the_executable_or_where_android_says() {
+        let exe = Some(PathBuf::from("/game/horizon-client"));
+        let env = Some(std::ffi::OsString::from("/files/horizon-wasm-std.wasm"));
+        assert_eq!(
+            std_member_path(exe.clone(), env.clone(), false),
+            Some(PathBuf::from("/game/horizon-wasm-std.wasm"))
+        );
+        assert_eq!(
+            std_member_path(exe.clone(), env, true),
+            Some(PathBuf::from("/files/horizon-wasm-std.wasm"))
+        );
+        assert_eq!(std_member_path(exe, None, true), None);
+    }
+
+    #[test]
+    fn installed_needs_compile_and_precompile_warm_cache_for_enabled_wasm_mods() {
+        let dir = tempfile::tempdir().unwrap();
+        let game_dir = dir.path().join("game");
+        let mods_dir = game_dir.join(horizon_mod_package::mod_list::DIR);
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        assert!(!installed_needs_compile(&game_dir));
+
+        let std_bytes = wat::parse_str(r#"(module)"#).unwrap();
+        let std_path = dir.path().join(STD_MEMBER);
+        std::fs::write(&std_path, &std_bytes).unwrap();
+
+        let mod_bytes = wat::parse_str(
+            r#"(module (@custom "dylink.0" "\01\04\00\00\00\00")
+                (func (export "horizon_layout"))
+                (func (export "horizon_in"))
+                (func (export "horizon_hook")))"#,
+        )
+        .unwrap();
+        let manifest = format!(
+            "id = \"zoom_precompile\"\nname = \"Zoom\"\nversion = \"0.1.0\"\napi = \"0.2\"\ncapabilities = [\"registries\"]\n[wasm]\nsha512 = \"{}\"\ntoolchain = \"test\"\n",
+            horizon_mod_package::manifest::sha512_of(&mod_bytes)
+        );
+        let hmod = horizon_mod_package::Package::write_files(
+            &manifest,
+            &[
+                ("Cargo.toml", b"[package]\nname='zoom_precompile'\nversion='0.1.0'\n"),
+                ("src/lib.rs", b""),
+                ("mod.wasm", &mod_bytes),
+            ],
+        )
+        .unwrap();
+        std::fs::write(mods_dir.join("zoom_precompile.hmod"), hmod).unwrap();
+
+        // Off in horizon-mods.txt -> nothing to compile.
+        assert!(!installed_needs_compile_with(&game_dir, Some(std_path.clone())));
+
+        // Enabled -> needs compile until precompiled into .horizon-cache/wasm.
+        std::fs::write(
+            game_dir.join(horizon_mod_package::mod_list::FILE),
+            "mod.zoom_precompile:true\n",
+        )
+        .unwrap();
+        assert!(installed_needs_compile_with(&game_dir, Some(std_path.clone())));
+        let cache = module_cache::ModuleCache::new(game_dir.join(module_cache::CACHE_DIR));
+        precompile_installed_with(&game_dir, Some(std_path.clone()), cache);
+        assert!(!installed_needs_compile_with(&game_dir, Some(std_path)));
     }
 
     #[test]

@@ -1616,3 +1616,289 @@ fn a_long_message_keeps_the_newest_hundred_lines_newest_first() {
     assert!(over_100, "one message must wrap into more than 100 lines");
     assert!((2..100).contains(&few_lines), "got {few_lines}");
 }
+
+#[test]
+fn top_anchored_chat_tracks_visible_wrapped_lines_and_expiry() {
+    let font = font();
+    for scale in [0.5, 0.75, 1.0] {
+        let mut chat = Chat::default();
+        chat.options.scale = scale;
+        chat.options.width = 0.0;
+        add(&mut chat, &font, Text::literal("old"));
+        chat.lines[0].added = 0;
+        add(
+            &mut chat,
+            &font,
+            Text::literal("a line that wraps many times across the narrow panel"),
+        );
+        for line in &mut chat.lines {
+            if line.content.plain() != "old" {
+                line.added = 190;
+            }
+        }
+        chat.set_panel_top(Some(24), 360, 201.0, false);
+        let draws = chat.layout(360, 201.0, false);
+        let text: Vec<_> = draws
+            .iter()
+            .filter_map(|d| match d {
+                GuiDraw::Text { text, y, .. } => Some((text.plain(), *y)),
+                _ => None,
+            })
+            .collect();
+        assert!(text.len() > 1, "message wraps at scale {scale}");
+        assert!(text.iter().all(|(s, _)| s != "old"));
+        let top = (24.0_f64 / scale).ceil() as i32;
+        let first_y = text.iter().map(|(_, y)| *y).min().unwrap();
+        assert_eq!(first_y, top + 1, "scale {scale}");
+    }
+}
+
+#[test]
+fn focused_panel_hit_targets_and_short_viewport_follow_the_anchor() {
+    let font = font();
+    for scale in [0.5, 0.75, 1.0] {
+        let mut chat = Chat::default();
+        chat.options.scale = scale;
+        let click = ClickEvent::CopyToClipboard("copy".into());
+        let hover = Text::literal("hover");
+        for _ in 0..30 {
+            add(
+                &mut chat,
+                &font,
+                Text::styled(
+                    "link",
+                    Style {
+                        click: Some(click.clone()),
+                        hover: Some(std::sync::Arc::new(hover.clone())),
+                        ..Style::default()
+                    },
+                ),
+            );
+        }
+        chat.queue = 1;
+        chat.set_panel_top(Some(24), 110, 0.0, true);
+        let page = chat.lines_per_page(true);
+        assert!(page > 0 && page < 20);
+        let bottom = chat.chat_bottom(110, true);
+        assert!((bottom + 9) as f64 * scale <= 70.0);
+        let draws = chat.layout(110, 0.0, true);
+        let rows: Vec<_> = draws
+            .iter()
+            .filter_map(|d| match d {
+                GuiDraw::Text { text, x, y, .. } if text.plain() == "link" => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows.len(), page);
+        for (x, y) in rows {
+            let x = (f64::from(x) + 4.5) * scale;
+            let y = (f64::from(y) + 3.0) * scale;
+            assert_eq!(chat.click_at(&font, 110, x, y), Some(click.clone()));
+            assert_eq!(chat.hover_at(&font, 110, x, y), Some(hover.clone()));
+        }
+        let queue_y = (f64::from(bottom) + 2.0) * scale;
+        assert!(
+            chat.queue_style_at(&font, 110, 4.5 * scale, queue_y)
+                .is_some()
+        );
+        chat.set_panel_top(Some(90), 110, 0.0, true);
+        assert_eq!(chat.lines_per_page(true), 0);
+        assert!(chat.click_at(&font, 110, 4.5 * scale, 65.0).is_none());
+    }
+}
+
+#[test]
+fn clearing_panel_anchor_preserves_stock_scroll() {
+    let mut chat = Chat::default();
+    chat.scroll = 7;
+    chat.set_panel_top(None, 360, 0.0, true);
+    assert_eq!(chat.scroll, 7);
+    assert_eq!(chat.chat_bottom(360, true), 320);
+}
+
+#[test]
+fn bottom_margin_override_shifts_focused_chat_and_hit_targets_and_resets() {
+    let font = font();
+    let mut chat = Chat::default();
+    let click = ClickEvent::CopyToClipboard("copy".into());
+    add(
+        &mut chat,
+        &font,
+        Text::styled(
+            "link",
+            Style {
+                click: Some(click.clone()),
+                ..Style::default()
+            },
+        ),
+    );
+    chat.set_panel_layout(None, None, None, None, Some(26), 240, 0.0, true);
+    assert_eq!(chat.chat_bottom(240, true), 214);
+    let draws = chat.layout(240, 0.0, true);
+    let (tx, ty) = draws
+        .iter()
+        .find_map(|d| match d {
+            GuiDraw::Text { text, x, y, .. } if text.plain() == "link" => Some((*x, *y)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        chat.click_at(&font, 240, f64::from(tx) + 4.5, f64::from(ty) + 3.0),
+        Some(click)
+    );
+    chat.set_panel_layout(None, None, None, None, None, 240, 0.0, true);
+    assert_eq!(chat.chat_bottom(240, true), 200);
+}
+
+#[test]
+fn panel_left_and_max_width_shift_layout_hits_and_wrap() {
+    let font = font();
+    let mut chat = Chat::default();
+    let click = ClickEvent::CopyToClipboard("copy".into());
+    chat.add_message(
+        &font,
+        Text::styled(
+            "word ".repeat(35).trim_end().to_owned(),
+            Style {
+                click: Some(click.clone()),
+                ..Style::default()
+            },
+        ),
+        None,
+        ChatSource::Server,
+        0,
+        true,
+    );
+    let baseline_lines = chat.lines.len();
+    chat.queue = 1;
+    chat.set_panel_layout(Some(&font), Some(20), Some(14), Some(140), Some(26), 240, 0.0, true);
+    assert!(chat.lines.len() > baseline_lines);
+
+    let draws = chat.layout(240, 0.0, true);
+    let has_left_shift = matches!(
+        draws.first(),
+        Some(GuiDraw::Push(ops)) if ops.first() == Some(&PoseOp::Translate(14.0, 0.0))
+    );
+    assert!(has_left_shift);
+    let fills: Vec<_> = draws
+        .iter()
+        .filter_map(|d| match d {
+            GuiDraw::Fill { x0, x1, .. } => Some((*x0, *x1)),
+            _ => None,
+        })
+        .collect();
+    assert!(fills.contains(&(-4, 148)));
+    assert!(fills.iter().all(|(x0, x1)| *x0 >= -4 && *x1 <= 148));
+    let (tx, ty) = draws
+        .iter()
+        .find_map(|d| match d {
+            GuiDraw::Text { text, x, y, .. } if text.plain().contains("word") => Some((*x, *y)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(chat.click_at(&font, 240, 2.0, f64::from(ty) + 3.0).is_none());
+    assert_eq!(
+        chat.click_at(&font, 240, 14.0 + f64::from(tx) + 4.5, f64::from(ty) + 3.0),
+        Some(click)
+    );
+    let queue_y = f64::from(chat.chat_bottom(240, true)) + 2.0;
+    assert!(chat.queue_style_at(&font, 240, 14.0 + 4.5, queue_y).is_some());
+
+    chat.set_panel_layout(Some(&font), None, None, None, None, 240, 0.0, true);
+    assert_eq!(chat.lines.len(), baseline_lines);
+}
+
+/// A mod's chat numbers are its own to get wrong: extremes never overflow, and an unchanged
+/// rect leaves the box (and a list under it) alone while a changed one moves the list with it.
+#[test]
+fn extreme_mod_layout_values_cannot_overflow_and_the_rect_moves_the_list() {
+    let font = font();
+    let m = Measure(&font);
+    let registries = Registries::default();
+    let c = Commands {
+        dispatcher: crate::command::vanilla::game_dispatcher(),
+        registries: &registries,
+    };
+    let mut screen = ChatScreen::new(&m, &c, "hello", false, 0, 602, 270, full());
+    screen.set_input_rect(Some([i32::MIN, i32::MIN, i32::MAX, i32::MAX]));
+    screen.draw(&m, (0, 0), 0, -805306368);
+    screen.set_input_rect(Some([8, 254, 540, 12]));
+    screen.suggestions = Some(SuggestionList {
+        rect: [10, 200, 50, 24],
+        original: String::new(),
+        list: Vec::new(),
+        offset: 0,
+        current: 0,
+        last_mouse: (0, 0),
+        tab_cycles: false,
+        last_narrated: 0,
+    });
+    screen.set_input_rect(Some([8, 254, 540, 12]));
+    assert_eq!(screen.suggestions.as_ref().unwrap().rect, [10, 200, 50, 24]);
+    screen.set_input_rect(Some([8, 234, 540, 12]));
+    assert_eq!(screen.suggestions.as_ref().unwrap().rect, [10, 180, 50, 24]);
+
+    let mut chat = Chat::default();
+    add(&mut chat, &font, Text::literal("hi"));
+    chat.set_panel_layout(
+        Some(&font),
+        Some(i32::MAX),
+        Some(i32::MAX),
+        Some(i32::MAX),
+        Some(i32::MAX),
+        240,
+        0.0,
+        true,
+    );
+    chat.layout(240, 0.0, true);
+    chat.scroll_by(i32::MAX, true);
+    chat.scroll_by(i32::MAX, true);
+}
+
+#[test]
+fn custom_input_rect_positions_field_suppresses_bottom_strip_and_restores() {
+    let font = font();
+    let m = Measure(&font);
+    let registries = Registries::default();
+    let c = Commands {
+        dispatcher: crate::command::vanilla::game_dispatcher(),
+        registries: &registries,
+    };
+    let mut screen = ChatScreen::new(&m, &c, "hello", false, 0, 602, 270, full());
+    screen.set_input_rect(Some([8, 254, 540, 12]));
+    assert_eq!(
+        [screen.input.x, screen.input.y, screen.input.width, screen.input.height],
+        [8, 254, 540, 12]
+    );
+    let draws = screen.draw(&m, (0, 0), 0, -805306368);
+    assert!(
+        !draws.iter().any(|d| matches!(
+            d,
+            d::Draw::Fill {
+                x0: 2,
+                y0: 256,
+                x1: 600,
+                y1: 268,
+                ..
+            }
+        )),
+        "custom input rect suppresses the vanilla full-width black strip"
+    );
+    assert!(screen.click(&m, &c, 12.0, 258.0));
+    screen.set_input_rect(None);
+    assert_eq!(
+        [screen.input.x, screen.input.y, screen.input.width, screen.input.height],
+        [4, 258, 598, 12]
+    );
+    let restored = screen.draw(&m, (0, 0), 0, -805306368);
+    assert!(restored.iter().any(|d| matches!(
+        d,
+        d::Draw::Fill {
+            x0: 2,
+            y0: 256,
+            x1: 600,
+            y1: 268,
+            ..
+        }
+    )));
+}

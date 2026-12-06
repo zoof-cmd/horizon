@@ -1,3 +1,8 @@
+// The `set_gpu_texture_side` call adapts Starling's (https://github.com/starling-client/starling,
+// v0.9.0 at 5432370d5736, `crates/horizon-client-render/src/gfx.rs`). Copyright (c) 2026 Ludovic
+// Marie and the Horizon contributors, under the same MIT license as Horizon (LICENSE at the
+// repository root).
+
 //! Setting the window surface up on an adapter during the device search (`open_backend`):
 //! an adapter that can't present to the window gives way to another of its backend
 //! (#13493).
@@ -20,6 +25,21 @@ use winit::window::Window;
 pub(super) const MEMORY_HINTS: wgpu::MemoryHints = wgpu::MemoryHints::Manual {
     suballocated_device_memory_block_size: 4 << 20..16 << 20,
 };
+
+/// First swapchain present mode for a newly configured surface.
+///
+/// Android starts in `Fifo` because requesting `Mailbox` before VSync settings apply can stall
+/// Mali drivers for several seconds on the initial present (adapted from Starling `03857eb52c` /
+/// Vasysik `horizon-android` `f5cf0231bc`, MIT).
+pub(super) fn first_present_mode(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    if cfg!(target_os = "android") {
+        wgpu::PresentMode::Fifo
+    } else if modes.contains(&wgpu::PresentMode::Mailbox) {
+        wgpu::PresentMode::Mailbox
+    } else {
+        wgpu::PresentMode::Fifo
+    }
+}
 
 /// Sets the window surface up on `device`: the swapchain format (`surface_format`), the
 /// copies screenshots and frame generation make, and Mailbox when the surface offers it
@@ -58,13 +78,7 @@ pub(super) fn set_up_surface(
     }
     config.present_mode = keep_mode
         .filter(|mode| caps.present_modes.contains(mode))
-        .unwrap_or_else(|| {
-            if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
-                wgpu::PresentMode::Mailbox
-            } else {
-                wgpu::PresentMode::Fifo
-            }
-        });
+        .unwrap_or_else(|| first_present_mode(&caps.present_modes));
     config.desired_maximum_frame_latency = super::output_apply::frame_latency(config.present_mode);
     if log_step {
         log_configured(&config, Some("device ready; "));
@@ -228,6 +242,8 @@ pub(super) async fn open_adapter(
                 | wgpu::Features::TEXTURE_ATOMIC
                 | wgpu::Features::FLOAT32_FILTERABLE));
     let driver = format!("{} {}", info.driver, info.driver_info);
+    // The HUD atlas, packed on the loader thread, is held to this (`hud::atlas_limit`).
+    crate::hud::set_gpu_texture_side(limits.max_texture_dimension_2d);
     startup_step(format_args!(
         "requesting the device (driver {}) with features [{features}] and the adapter's \
          limits (buffers up to {} bytes, storage bindings up to {} bytes, {} texture layers)",
@@ -262,6 +278,14 @@ pub(super) async fn open_adapter(
         Ok(opened) => opened,
         Err(e) => return Err(AdapterFailure::Failed(format!("{name} device: {e}"))),
     };
+    log::info!(
+        "Horizon renderer: {} timestamp queries: adapter offers {}, device has {}",
+        info.name,
+        adapter
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY),
+        device.features().contains(wgpu::Features::TIMESTAMP_QUERY),
+    );
     let device_lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let lost = device_lost.clone();
     device.set_device_lost_callback(move |reason, message| {
@@ -344,5 +368,20 @@ mod tests {
         let llvmpipe = [a(DiscreteGpu, true, true), a(Cpu, true, false)];
         assert_eq!(pick_adapter(&llvmpipe, false), None);
         assert_eq!(pick_adapter(&llvmpipe, true), Some(1));
+    }
+
+    #[test]
+    fn first_present_mode_selects_expected_default() {
+        let modes = [wgpu::PresentMode::Fifo, wgpu::PresentMode::Mailbox];
+        let chosen = super::first_present_mode(&modes);
+        if cfg!(target_os = "android") {
+            assert_eq!(chosen, wgpu::PresentMode::Fifo);
+        } else {
+            assert_eq!(chosen, wgpu::PresentMode::Mailbox);
+        }
+        assert_eq!(
+            super::first_present_mode(&[wgpu::PresentMode::Fifo]),
+            wgpu::PresentMode::Fifo
+        );
     }
 }

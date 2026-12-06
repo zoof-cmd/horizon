@@ -20,6 +20,8 @@ struct WorldTarget {
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
     group: wgpu::BindGroup,
+    /// `group` with a nearest-filtering sampler (`crisp_scale`).
+    crisp: wgpu::BindGroup,
     taa: Option<History>,
     /// The world resolved, at `resolved_size`, made on first use (`resolved`); `Some(None)`
     /// where there was no video memory for it, until the target is made again.
@@ -148,6 +150,8 @@ impl UpscalerBackend for TaaResources {
 pub struct Post {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Nearest filtering, for a scale that divides the screen by a whole number (`crisp_scale`).
+    crisp_sampler: wgpu::Sampler,
     copy: wgpu::RenderPipeline,
     fxaa: wgpu::RenderPipeline,
     /// Contrast-adaptive sharpening of TAA's upscaled picture: the jittered frames are
@@ -158,7 +162,7 @@ pub struct Post {
     shader: wgpu::ShaderModule,
     pipeline_layout: wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
-    /// World resolution relative to the window (0.5..=2.0).
+    /// World resolution relative to the window (0.25..=2.0).
     pub scale: f32,
     pub antialias: bool,
     pub taa: bool,
@@ -359,6 +363,10 @@ impl Post {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let crisp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Horizon post (nearest)"),
+            ..Default::default()
+        });
         Self {
             shader: shader.clone(),
             pipeline_layout: pipeline_layout.clone(),
@@ -368,6 +376,7 @@ impl Post {
             sharpness: 0.85,
             layout,
             sampler,
+            crisp_sampler,
             format,
             scale: 1.0,
             antialias: false,
@@ -659,6 +668,7 @@ impl Post {
             )
             .create_view(&Default::default());
             let group = self.bind(device, &color);
+            let crisp = self.bind_with(device, &color, &self.crisp_sampler);
             let taa = history_size.and_then(|output| {
                 let res = self.taa_resources.as_ref()?;
                 let history = [0, 1].map(|_| {
@@ -706,6 +716,7 @@ impl Post {
                 color,
                 depth,
                 group,
+                crisp,
                 taa,
                 resolved: None,
             }
@@ -784,6 +795,15 @@ impl Post {
 
     /// Bindings that copy (or anti-alias) `view` onto the screen in `finish_with`.
     pub fn bind(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        self.bind_with(device, view, &self.sampler)
+    }
+
+    fn bind_with(
+        &self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Horizon post"),
             layout: &self.layout,
@@ -794,7 +814,7 @@ impl Post {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: wgpu::BindingResource::Sampler(sampler),
                 },
             ],
         })
@@ -810,7 +830,13 @@ impl Post {
     ) {
         let Some(target) = &self.target else { return };
         let Some((res, frame, taa)) = self.taa_frame() else {
-            self.finish_with(encoder, screen, &target.group, timing.as_deref_mut());
+            // FXAA reads between pixels, so it keeps the linear sampler.
+            let group = if crisp_scale(self.scale) && !self.antialias {
+                &target.crisp
+            } else {
+                &target.group
+            };
+            self.finish_with(encoder, screen, group, timing.as_deref_mut());
             return;
         };
         let shown = res.resolve(uploads, encoder, &frame, taa, timing.as_deref_mut());
@@ -979,6 +1005,15 @@ pub(super) fn reprojection(
     previous * DMat4::from_translation(camera - previous_camera) * current.inverse()
 }
 
+/// Whether the world at resolution scale `scale` divides the screen by a whole number (50%,
+/// 33%, 25%): each world pixel then becomes an exact block, and nearest filtering keeps the
+/// texture art sharp where linear smears it. Other scales have uneven pixel widths that
+/// would shimmer, so they stay linear.
+fn crisp_scale(scale: f32) -> bool {
+    let ratio = 1.0 / scale;
+    ratio >= 1.99 && (ratio - ratio.round()).abs() < 0.035
+}
+
 /// The radical inverse of `i` in `base`: a low-discrepancy sequence in 0..1.
 /// The world's size and the output's for `window` at resolution scale `scale`, the world
 /// drawn smaller by TAA's `upscale` (1 without it).
@@ -1050,6 +1085,16 @@ mod tests {
         assert_eq!(post.size(), Some([640, 360]));
         let _ = post.prepare(&device, [1280, 720], true, false);
         assert_eq!(post.size(), Some([1280, 720]));
+    }
+
+    #[test]
+    fn only_whole_number_ratios_are_crisp() {
+        for scale in [0.5, 0.25, 0.33, 1.0 / 3.0] {
+            assert!(crisp_scale(scale), "{scale}");
+        }
+        for scale in [1.0, 0.99, 0.75, 0.6, 0.55, 0.51, 0.45, 0.4, 1.5, 2.0] {
+            assert!(!crisp_scale(scale), "{scale}");
+        }
     }
 
     #[test]

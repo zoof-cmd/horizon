@@ -177,7 +177,8 @@ pub struct Settings {
     /// The sprint button toggles sprinting instead of holding it.
     pub sprint_toggle: bool,
     /// In the crosshair schemes, taps and holds on the world also attack and
-    /// use (at the crosshair), as in the tap schemes.
+    /// use (at the crosshair), as in the tap schemes. Armorizon: the attack and
+    /// use buttons then hide, unless the player shows them.
     pub crosshair_gestures: bool,
     /// In the crosshair schemes, dragging the attack button turns the camera.
     pub attack_button_look: bool,
@@ -195,32 +196,143 @@ pub struct Settings {
     pub button_scale: f32,
     /// The touch marker's diameter in GUI pixels (16-64).
     pub circle_size: f32,
-    /// Buttons the player added (at most 32).
-    pub custom_buttons: Vec<super::CustomButton>,
+    /// Armorizon: the inventory button is a cell at the hotbar's end, as Bedrock's "…" is,
+    /// wherever the hotbar sits; moving it in the editor gives it its own place.
+    pub inventory_on_hotbar: bool,
+    /// Armorizon: the version of the factory layout a saved file was made with ([`LAYOUT_VERSION`]);
+    /// a file from an older one takes the current factory layout on load.
+    #[serde(default)]
+    pub layout_version: u32,
+    /// Armorizon: the key buttons the player added in the editor, per [`Mode`], last drawn on top.
+    pub keys: [Vec<KeyButton>; 3],
+    /// Armorizon: the button that closes an inventory, per [`Mode`] (shown only over one).
+    pub close: [Placement; 3],
+    /// Armorizon: game events (a block broken, a hit taken) buzz the phone.
+    pub vibration: bool,
+    /// Armorizon: a short tick when a touch control is pressed.
+    pub button_vibration: bool,
+    /// Armorizon: turning the phone turns the view too (after Starling's gyroscope aiming).
+    pub gyro: bool,
+    /// Armorizon: how far the view turns for the phone's turn (0.1-3).
+    pub gyro_sensitivity: f32,
 }
+
+/// Armorizon: the keys the editor can add as buttons: the letters and F keys no built-in control
+/// already gives (W, A, S, D, E, T, F3 and F5 have theirs). F1 is left out: it hides the HUD, and
+/// the touch controls with it, so its own button couldn't bring them back. Pick isn't a key: it
+/// sends the pick block action ([`super::PICK_BLOCK`]), which is bound to the middle mouse button.
+pub const KEYS: [&str; 30] = [
+    "B", "C", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "U", "V", "X", "Y",
+    "Z", "F2", "F4", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "Pick",
+];
+
+/// Armorizon: a key button the player added: one of [`KEYS`] and where it is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeyButton {
+    pub key: String,
+    pub place: Placement,
+    /// A tap presses the key and the next tap lets it go; false: held while the finger is.
+    #[serde(default)]
+    pub toggle: bool,
+}
+
+impl KeyButton {
+    /// The key's name in [`KEYS`], for a button that holds one.
+    pub fn name(&self) -> Option<&'static str> {
+        KEYS.iter().copied().find(|k| *k == self.key)
+    }
+}
+
+/// Armorizon: where a new key button lands (the middle) and where the close button starts (the
+/// top right corner, clear of the top row).
+pub const NEW_KEY: Placement = Placement::new(0.5, 0.5, 0.12);
+pub const CLOSE: Placement = Placement::new(0.955, 0.08, 0.11);
+
+/// Armorizon's factory top-row placement: snug to the top edge (`TOP_ROW_Y`), sized close to
+/// Bedrock's native 18px buttons (`TOP_ROW_SIZE`), and crisp (`TOP_ROW_OPACITY`).
+pub const TOP_ROW_Y: f32 = 0.042;
+pub const TOP_ROW_SIZE: f32 = 0.067;
+pub const TOP_ROW_OPACITY: f32 = 0.90;
+
+const fn new_top(x: f32) -> Placement {
+    Placement {
+        center: [x, TOP_ROW_Y],
+        size: TOP_ROW_SIZE,
+        opacity: TOP_ROW_OPACITY,
+    }
+}
+
+/// Armorizon's factory layout. 2: Bedrock's (its two-column action cluster, its D-pad, the top
+/// row as its icons, the inventory on the hotbar). 3: F3 shows in the top row, centred again.
+/// 4: Swap hands joins the top row, centred around 0.50. 5: Top row matches Bedrock's crisp
+/// 18px top edge row (higher, slightly smaller, higher opacity).
+pub const LAYOUT_VERSION: u32 = 5;
+
+/// The top row's factory x before F3 showed in it (layout version 2), and in version 3.
+const TOP_ROW: [(Control, f32, f32); 5] = [
+    (Control::Debug, 0.40, 0.42),
+    (Control::Perspective, 0.44, 0.46),
+    (Control::Chat, 0.48, 0.50),
+    (Control::Pause, 0.52, 0.54),
+    (Control::Settings, 0.56, 0.58),
+];
+
+/// The top row's factory x from version 3 to version 4 (centred around 0.50 with 0.05 spacing
+/// so 6 buttons fit cleanly up to 16:10).
+const TOP_ROW_V4: [(Control, f32, f32); 5] = [
+    (Control::Debug, 0.42, 0.375),
+    (Control::Perspective, 0.46, 0.425),
+    (Control::Chat, 0.50, 0.475),
+    (Control::Pause, 0.54, 0.525),
+    (Control::Settings, 0.58, 0.575),
+];
+
+// Starling's default D-pad already supplies the movement, sneak and jump slots.
+// Space the crosshair action squares out so they also fit narrower surfaces.
+const DPAD_ACTION_POSITIONS: [(Control, Placement, Placement); 2] = [
+    (
+        Control::Attack,
+        Placement::new(0.80, 0.64, 0.16),
+        Placement::new(0.80, 0.60, 0.14),
+    ),
+    (
+        Control::Use,
+        Placement::new(0.92, 0.52, 0.16),
+        Placement::new(0.92, 0.42, 0.14),
+    ),
+];
 
 impl Default for Settings {
     fn default() -> Self {
+        // Bedrock's layout (Armorizon): the joystick on the left, and on the right its two columns,
+        // jump over sneak over use beside sprint over attack; the top row is F3, perspective,
+        // chat, pause, touch settings and swap hands, as Bedrock's top-bar icons.
         let row = [
-            Placement::new(0.13, 0.76, 0.32),   // Move
-            Placement::new(0.72, 0.78, 0.105),  // Sprint
-            Placement::new(0.92, 0.78, 0.16),   // Jump
-            Placement::new(0.81, 0.86, 0.115),  // Sneak
-            Placement::new(0.80, 0.64, 0.16),   // Attack
-            Placement::new(0.92, 0.52, 0.16),   // Use
-            Placement::new(0.46, 0.055, 0.075), // Chat
-            Placement::new(0.50, 0.055, 0.075), // Pause
-            Placement::new(0.54, 0.055, 0.075), // Settings
-            Placement::new(0.73, 0.95, 0.075),  // Inventory
-            Placement::new(0.42, 0.055, 0.075), // Debug
-            Placement::new(0.58, 0.055, 0.075), // Perspective
-            Placement::new(0.80, 0.96, 0.075),  // Offhand
-            Placement::new(0.92, 0.36, 0.12),   // Shield
+            Placement::new(0.15, 0.58, 0.33),    // Move
+            Placement::new(0.81, 0.52, 0.14),    // Sprint
+            Placement::new(0.925, 0.42, 0.14),   // Jump
+            Placement::new(0.925, 0.62, 0.14),   // Sneak
+            Placement::new(0.81, 0.72, 0.14),  // Attack
+            Placement::new(0.925, 0.82, 0.14), // Use
+            new_top(0.475),                    // Chat
+            new_top(0.525),                    // Pause
+            new_top(0.575),                    // Settings
+            Placement::new(0.73, 0.95, 0.075), // Inventory, unless on the hotbar
+            new_top(0.375),                    // Debug
+            new_top(0.425),                    // Perspective
+            new_top(0.625),                    // Offhand
+            Placement::new(0.81, 0.32, 0.12),  // Shield
         ];
         let mut layouts = [row; 3];
-        // The D-pad sits where the joystick does; sneak becomes its centre.
-        layouts[Mode::Dpad.index()][Control::Sneak as usize] = Placement::new(0.13, 0.76, 0.10);
-        layouts[Mode::Dpad.index()][Control::Jump as usize] = Placement::new(0.90, 0.78, 0.14);
+        // Bedrock's D-pad: large, where the joystick is, with sneak as its centre; jump alone on
+        // the right.
+        layouts[Mode::Dpad.index()][Control::Move as usize] = Placement::new(0.13, 0.74, 0.45);
+        layouts[Mode::Dpad.index()][Control::Sneak as usize] = Placement::new(0.13, 0.74, 0.15);
+        layouts[Mode::Dpad.index()][Control::Jump as usize] = Placement::new(0.90, 0.77, 0.165);
+        for (control, _, placement) in DPAD_ACTION_POSITIONS {
+            layouts[Mode::Dpad.index()][control as usize] = placement;
+        }
+        let button_visibility = [FOLLOW_SCHEME; CONTROLS];
         Self {
             mode: Mode::Crosshair,
             split_controls: false,
@@ -228,9 +340,10 @@ impl Default for Settings {
             swap_jump_sneak: false,
             sprint_button: true,
             sprint_with_joystick: false,
-            offhand_button: false,
+            offhand_button: true,
+            // Only in the tap scheme (with no use button) and while holding a shield.
             shield_button: true,
-            button_visibility: [FOLLOW_SCHEME; CONTROLS],
+            button_visibility,
             layouts,
             sensitivity: 1.0,
             sensitivity_horizontal: 1.0,
@@ -244,7 +357,14 @@ impl Default for Settings {
             dynamic_area_y: 1.0,
             button_scale: 1.0,
             circle_size: 32.0,
-            custom_buttons: Vec::new(),
+            inventory_on_hotbar: true,
+            layout_version: LAYOUT_VERSION,
+            keys: Default::default(),
+            close: [CLOSE; 3],
+            vibration: true,
+            button_vibration: false,
+            gyro: false,
+            gyro_sensitivity: 1.0,
         }
     }
 }
@@ -256,6 +376,84 @@ impl Settings {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        // A layout made before Bedrock's (Armorizon) takes it: the placements, which buttons show
+        // and the inventory on the hotbar. The player's other choices stay.
+        // ponytail: a layout the player arranged before version 2 is replaced too; keep moved
+        // controls if players ask for it.
+        // Version 3: F3 shows (a player who hid it hides it again), and the factory top row
+        // moves to stay centred. Moved buttons and the player's other choices stay.
+        if settings.layout_version == 2 {
+            let debug = &mut settings.button_visibility[Control::Debug as usize];
+            if *debug == HIDDEN {
+                *debug = FOLLOW_SCHEME;
+            }
+            for row in &mut settings.layouts {
+                for (control, old, new) in TOP_ROW {
+                    let p = &mut row[control as usize];
+                    if p.center == [old, 0.055] {
+                        p.center[0] = new;
+                    }
+                }
+            }
+            settings.layout_version = 3;
+        }
+        if settings.layout_version == 3 {
+            for row in &mut settings.layouts {
+                for (control, old, new) in TOP_ROW_V4 {
+                    let p = &mut row[control as usize];
+                    if p.center == [old, 0.055] {
+                        p.center[0] = new;
+                    }
+                }
+                let offhand = &mut row[Control::Offhand as usize];
+                if offhand.center == [0.80, 0.96] && offhand.size == 0.075 {
+                    offhand.center = [0.625, 0.055];
+                }
+            }
+            if settings.button_visibility[Control::Offhand as usize] != HIDDEN {
+                settings.offhand_button = true;
+            }
+            settings.layout_version = 4;
+        }
+        if settings.layout_version == 4 {
+            for row in &mut settings.layouts {
+                for (control, x) in [
+                    (Control::Debug, 0.375),
+                    (Control::Perspective, 0.425),
+                    (Control::Chat, 0.475),
+                    (Control::Pause, 0.525),
+                    (Control::Settings, 0.575),
+                    (Control::Offhand, 0.625),
+                ] {
+                    let p = &mut row[control as usize];
+                    if p.center == [x, 0.055] && p.size == 0.075 {
+                        p.center[1] = TOP_ROW_Y;
+                        p.size = TOP_ROW_SIZE;
+                        if (p.opacity - 0.65).abs() < 0.001 {
+                            p.opacity = TOP_ROW_OPACITY;
+                        }
+                    }
+                }
+            }
+            settings.layout_version = 5;
+        }
+        if settings.layout_version < LAYOUT_VERSION {
+            let factory = Self::default();
+            settings.layouts = factory.layouts;
+            settings.button_visibility = factory.button_visibility;
+            settings.shield_button = factory.shield_button;
+            settings.inventory_on_hotbar = true;
+            settings.layout_version = LAYOUT_VERSION;
+        }
+        // Update the old factory geometry on load, even if other buttons were edited.
+        // A moved or resized action keeps its saved geometry and opacity.
+        for (control, old, new) in DPAD_ACTION_POSITIONS {
+            let place = &mut settings.layouts[Mode::Dpad.index()][control as usize];
+            if place.center == old.center && place.size == old.size {
+                place.center = new.center;
+                place.size = new.size;
+            }
+        }
         settings.sanitize();
         settings
     }
@@ -280,16 +478,28 @@ impl Settings {
         for p in self.layouts.iter_mut().flatten() {
             p.sanitize();
         }
-        self.custom_buttons.truncate(32);
-        self.custom_buttons
-            .retain(|b| super::CustomButton::valid_token(&b.key));
-        for p in self.custom_buttons.iter_mut().flat_map(|b| &mut b.layouts) {
+        // Armorizon: only known keys, each once per scheme.
+        for keys in &mut self.keys {
+            let mut seen = Vec::new();
+            keys.retain(|k| match k.name() {
+                Some(name) if !seen.contains(&name) => {
+                    seen.push(name);
+                    true
+                }
+                _ => false,
+            });
+            for k in keys.iter_mut() {
+                k.place.sanitize();
+            }
+        }
+        for p in &mut self.close {
             p.sanitize();
         }
         for v in [
             &mut self.sensitivity,
             &mut self.sensitivity_horizontal,
             &mut self.sensitivity_vertical,
+            &mut self.gyro_sensitivity,
         ] {
             *v = finite_or(*v, 1.0).clamp(0.1, 3.0);
         }
@@ -313,7 +523,7 @@ impl Settings {
         match c {
             Control::Offhand => self.offhand_button,
             Control::Shield => self.shield_button && !self.visible(Control::Use),
-            Control::Attack | Control::Use => self.crosshair(),
+            Control::Attack | Control::Use => self.crosshair() && !self.crosshair_gestures,
             Control::Sprint => {
                 self.sprint_button && self.mode != Mode::Dpad && !self.sprint_with_joystick
             }
@@ -333,7 +543,25 @@ impl Settings {
 
     /// Where a control is in the current scheme, mirrored for left hands.
     pub fn placement(&self, c: Control) -> Placement {
-        let mut p = self.layouts[self.mode.index()][self.slot(c)];
+        self.mirrored(self.layouts[self.mode.index()][self.slot(c)])
+    }
+
+    /// Armorizon: the current scheme's key buttons.
+    pub fn mode_keys(&self) -> &[KeyButton] {
+        &self.keys[self.mode.index()]
+    }
+
+    /// Armorizon: where key button `i` of the current scheme is, mirrored for left hands.
+    pub fn key_placement(&self, i: usize) -> Option<Placement> {
+        self.mode_keys().get(i).map(|k| self.mirrored(k.place))
+    }
+
+    /// Armorizon: where the close button is in the current scheme, mirrored for left hands.
+    pub fn close_placement(&self) -> Placement {
+        self.mirrored(self.close[self.mode.index()])
+    }
+
+    fn mirrored(&self, mut p: Placement) -> Placement {
         if self.left_handed {
             p.center[0] = 1.0 - p.center[0];
         }
@@ -388,6 +616,8 @@ mod tests {
         s.mode = Mode::Crosshair;
         s.sprint_with_joystick = true;
         assert!(!s.visible(Control::Sprint));
+        assert!(s.visible(Control::Offhand));
+        s.offhand_button = false;
         assert!(!s.visible(Control::Offhand));
     }
 
@@ -420,6 +650,79 @@ mod tests {
         assert_eq!(read.mode, Mode::Dpad);
         assert!(read.left_handed);
         assert_eq!(read.layouts, Settings::default().layouts);
+        // A file from before key buttons and the close button: none, and the close button's corner.
+        assert!(read.keys.iter().all(Vec::is_empty));
+        assert_eq!(read.close, [CLOSE; 3]);
+    }
+
+    #[test]
+    fn a_version_2_layout_shows_f3_and_centres_the_top_row_but_keeps_moved_buttons() {
+        let mut old = Settings {
+            mode: Mode::Tap,
+            layout_version: 2,
+            ..Settings::default()
+        };
+        old.button_visibility[Control::Debug as usize] = HIDDEN;
+        for row in &mut old.layouts {
+            for (control, x, _) in TOP_ROW {
+                row[control as usize].center = [x, 0.055];
+                row[control as usize].size = 0.075;
+                row[control as usize].opacity = 0.65;
+            }
+        }
+        old.layouts[Mode::Tap.index()][Control::Chat as usize].center = [0.30, 0.2];
+        let file = temp_file("version-2");
+        old.save(&file).unwrap();
+        let read = Settings::load(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(read.layout_version, LAYOUT_VERSION);
+        assert!(read.visible(Control::Debug));
+        assert_eq!(read.mode, Mode::Tap, "the player's scheme stays");
+        let factory = Settings::default();
+        for (control, _, new_x) in TOP_ROW_V4 {
+            assert_eq!(
+                factory.layouts[0][control as usize].center,
+                [new_x, TOP_ROW_Y]
+            );
+            assert_eq!(factory.layouts[0][control as usize].size, TOP_ROW_SIZE);
+            assert_eq!(
+                factory.layouts[0][control as usize].opacity,
+                TOP_ROW_OPACITY
+            );
+            if control != Control::Chat {
+                assert_eq!(
+                    read.placement(control).center,
+                    [new_x, TOP_ROW_Y],
+                    "{control:?}"
+                );
+                assert_eq!(read.placement(control).size, TOP_ROW_SIZE, "{control:?}");
+                assert_eq!(
+                    read.placement(control).opacity,
+                    TOP_ROW_OPACITY,
+                    "{control:?}"
+                );
+            }
+        }
+        assert_eq!(read.placement(Control::Offhand).center, [0.625, TOP_ROW_Y]);
+        assert_eq!(read.placement(Control::Offhand).size, TOP_ROW_SIZE);
+        assert_eq!(read.placement(Control::Offhand).opacity, TOP_ROW_OPACITY);
+        assert!(read.visible(Control::Offhand));
+        assert_eq!(
+            read.placement(Control::Chat).center,
+            [0.30, 0.2],
+            "a moved button stays"
+        );
+        // Version 3 -> 4 keeps a manually moved Offhand button where it is.
+        let mut v3_moved = Settings {
+            layout_version: 3,
+            ..Settings::default()
+        };
+        v3_moved.layouts[0][Control::Offhand as usize].center = [0.22, 0.77];
+        v3_moved.save(&file).unwrap();
+        let read_v3 = Settings::load(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(read_v3.layout_version, LAYOUT_VERSION);
+        assert_eq!(read_v3.placement(Control::Offhand).center, [0.22, 0.77]);
     }
 
     #[test]
@@ -435,7 +738,20 @@ mod tests {
             size: 0.0,
             opacity: f32::INFINITY,
         };
+        // A layout saved before toggle buttons: the key holds.
+        let old: KeyButton =
+            serde_json::from_str(r#"{"key":"G","place":{"center":[0.5,0.5],"size":0.12,"opacity":1.0}}"#)
+                .unwrap();
+        assert!(!old.toggle);
+        let key = |key: &str| KeyButton {
+            key: key.into(),
+            place: NEW_KEY,
+            toggle: false,
+        };
+        s.keys[0] = vec![key("G"), key("W"), key("G"), key("F12")];
         s.sanitize();
+        let names: Vec<_> = s.keys[0].iter().map(|k| k.key.as_str()).collect();
+        assert_eq!(names, ["G", "F12"], "known keys, once each");
         assert!(!s.split_controls);
         assert_eq!(s.button_visibility[0], FOLLOW_SCHEME);
         let p = s.layouts[0][0];
@@ -464,6 +780,22 @@ mod tests {
         // Files saved before these options existed keep the defaults.
         let read: Settings = serde_json::from_str(r#"{"mode":"tap"}"#).unwrap();
         assert_eq!(read.sensitivity, 1.0);
+    }
+
+    #[test]
+    fn phone_feedback_options_default_safely_and_stay_in_range() {
+        // A file saved before these options existed keeps the defaults.
+        let read: Settings = serde_json::from_str(r#"{"mode":"tap"}"#).unwrap();
+        assert!(read.vibration && !read.button_vibration && !read.gyro);
+        assert_eq!(read.gyro_sensitivity, 1.0);
+        for (bad, fixed) in [(f32::NAN, 1.0), (0.0, 0.1), (9.0, 3.0), (2.0, 2.0)] {
+            let mut s = Settings {
+                gyro_sensitivity: bad,
+                ..Settings::default()
+            };
+            s.sanitize();
+            assert_eq!(s.gyro_sensitivity, fixed);
+        }
     }
 
     #[test]

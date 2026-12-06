@@ -33,7 +33,7 @@ pub(super) fn run_event_loop(mut game: Game<'_>) -> Result<()> {
         return result;
     }
     let mut split = split::Split::new(game);
-    let result = EventLoop::new()?.run_app(&mut split);
+    let result = super::event_loop::new_event_loop()?.run_app(&mut split);
     game = split.host;
     narrator::stop();
     leave_fullscreen_after(&result, &mut game.settings);
@@ -76,7 +76,14 @@ pub(super) struct Loading {
     pub(super) ui_at: Option<Instant>,
     pub(super) title_drawn: bool,
     pub(super) menu: startup_menu::StartupMenu,
+    pub(super) last_frame: Option<Instant>,
     pub(super) error: Option<Box<dyn std::error::Error>>,
+}
+const LOADING_FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+
+fn loading_frame_due(last: Option<Instant>, now: Instant) -> Option<Instant> {
+    last.map(|prev| prev + LOADING_FRAME_INTERVAL)
+        .filter(|due| *due > now)
 }
 /// How long the handoff waits for the first title frame before building the
 /// world renderer anyway (a hidden window may never be asked to redraw).
@@ -85,13 +92,39 @@ impl Loading {
     /// The world renderer is built on the main thread, so building it before
     /// the title is on the screen holds the title back by that build. Wait for
     /// one title frame first, unless a world is waiting to open.
+    /// Android takes the window's surface whenever the app leaves the screen (`resumed` makes a
+    /// new one).
+    pub(super) fn suspended(&mut self) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.suspend();
+        }
+    }
     pub(super) fn ready_for_handoff(&self) -> bool {
-        self.title_drawn
-            || self.menu.pending.is_some()
-            || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
+        // Not while Android has the app in the background: the window is there but has nothing
+        // to draw into, and the game's renderer needs a surface (`resumed` brings one back).
+        // Nor before Android gave it a window at all (started with the phone locked): `resumed`
+        // makes it once the app is on screen.
+        let backgrounded = match &self.window {
+            Some(window) => {
+                use winit::raw_window_handle::HasWindowHandle;
+                window.window_handle().is_err()
+            }
+            None => cfg!(target_os = "android"),
+        };
+        !backgrounded
+            && (self.title_drawn
+                || self.menu.pending.is_some()
+                || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT))
     }
     pub(super) fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if let Some(window) = &self.window {
+            // Back on screen after `suspended` (Android): a new surface for the same window.
+            let size = window.inner_size();
+            if let Some(renderer) = &mut self.renderer
+                && let Err(error) = renderer.resume(size.width, size.height)
+            {
+                log::error!("Horizon: the window's surface did not come back: {error}");
+            }
             return;
         }
         // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
@@ -104,7 +137,7 @@ impl Loading {
             .map(f64::from);
         self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
         let attributes =
-            horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"));
+            horizon_client::window::with_icon(Window::default_attributes().with_title("Armorizon"));
         // Wayland names the window by its app id, which the horizon.desktop entry matches.
         #[cfg(target_os = "linux")]
         let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
@@ -198,6 +231,11 @@ impl Loading {
         if self.window.as_ref().is_none_or(|w| w.id() != id) {
             return;
         }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let WindowEvent::Touch(touch) = event {
+            self.menu_touch(event_loop, touch);
+            return;
+        }
         follow_keymap(&mut event);
         if let Err(error) = self.menu_event(event_loop, event) {
             self.error = Some(error);
@@ -271,6 +309,19 @@ impl Loading {
             return;
         }
         self.poll_menu_realms(event_loop);
+        let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
+        if self.renderer.as_ref().is_some_and(|r| r.detached) && !offscreen {
+            // A `resumed` whose surface failed leaves the renderer detached: try again here.
+            if let Some(renderer) = &mut self.renderer
+                && let Err(error) = renderer.retry_resume()
+            {
+                log::debug!("Horizon: the window's surface still isn't back: {error}");
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(100),
+            ));
+            return;
+        }
         if self.title_drawn
             && self
                 .options
@@ -286,8 +337,21 @@ impl Loading {
             event_loop.set_control_flow(ControlFlow::WaitUntil(next));
             return;
         }
+        if cfg!(target_os = "android") && !offscreen {
+            let now = Instant::now();
+            if let Some(due) = loading_frame_due(self.last_frame, now) {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(due));
+                return;
+            }
+            self.last_frame = Some(now);
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(now + LOADING_FRAME_INTERVAL));
+            return;
+        }
         if let Some(w) = &self.window {
-            if self.options.as_ref().is_some_and(|o| o.offscreen) {
+            if offscreen {
                 self.draw();
             } else {
                 w.request_redraw();
@@ -457,6 +521,12 @@ impl ApplicationHandler for App {
             App::Ready(game) => game.resumed(event_loop),
         }
     }
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        match self {
+            App::Loading(loading) => loading.suspended(),
+            App::Ready(game) => game.suspended(event_loop),
+        }
+    }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match self {
             App::Loading(loading) => loading.window_event(event_loop, id, event),
@@ -532,21 +602,21 @@ pub(super) fn missing_resources(
     if !root.join("horizon-resources.json").is_file() {
         let launcher = get.map_or(String::new(), |get| {
             format!(
-                "Horizon is started from its launcher: download it at {} (Download). It needs \
+                "Armorizon is started from its launcher: download it at {} (Download). It needs \
                  your own Minecraft: Java Edition; the launcher signs you in and prepares the \
                  game files.\nDevelopers: ",
                 get.address
             )
         });
         return Some(format!(
-            "Horizon's prepared game files are missing: no horizon-resources.json in {}\n\
+            "Armorizon's prepared game files are missing: no horizon-resources.json in {}\n\
              {launcher}horizon-prepare --prepare, or pass --resources <folder>",
             shown.display(),
         ));
     }
     damaged_prepared(root).map(|problem| {
         format!(
-            "Horizon's prepared game files are damaged: {problem} in {}\n\
+            "Armorizon's prepared game files are damaged: {problem} in {}\n\
              Prepare them again with the launcher, or: horizon-prepare --prepare",
             shown.display()
         )
@@ -594,4 +664,23 @@ pub(super) fn unclean_start_recovery(settings: &mut Settings) -> bool {
         settings.file.fullscreen_resolution = None;
     }
     unclean
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loading_frame_due_paces_to_60fps() {
+        let t0 = Instant::now();
+        assert_eq!(loading_frame_due(None, t0), None);
+        assert_eq!(
+            loading_frame_due(Some(t0), t0 + Duration::from_millis(5)),
+            Some(t0 + LOADING_FRAME_INTERVAL)
+        );
+        assert_eq!(
+            loading_frame_due(Some(t0), t0 + LOADING_FRAME_INTERVAL),
+            None
+        );
+    }
 }
