@@ -729,6 +729,24 @@ Play in Background (off by default, per player) lets the pad keep driving the ga
 has no focus, and a game the pad is playing doesn't pause on losing focus. Every game on the PC reads
 every pad: for a pad in one window and the keyboard in another, turn Controllers off in the keyboard's.
 
+## Touch controls
+
+Touch Controls (Controller settings, off by default; `touch:true` in `horizon-controller.txt`) show
+on-screen controls in play for a touch screen (`horizon-client-render/src/touch.rs`, adapted from
+Starling; `game/interface/pad/touch.rs` wires them). They work with Controllers off as well.
+
+- A finger that lands on the world in play drives them: the joystick moves, the buttons press the
+  pad buttons their actions are bound to by default (jump A, sneak right stick, sprint left stick,
+  attack and use the triggers, inventory Y, pause Start, chat D-pad up, F5 Back), so they follow
+  the controller bindings. A drag on the world turns the view; a tap on the hotbar picks its slot.
+- Attack and use act on the crosshair in every scheme: there is no aiming at the tapped point yet.
+- A finger on a menu, the title screen or the pause screen is its mouse: the first finger down moves
+  the pointer and holds the left button. winit gives touches only as `Touch` events, and no system
+  makes a mouse of them for the window.
+- The layout is `horizon-touch.json` beside `options.txt` (`touch::layout::Settings` as JSON: the
+  scheme, placements, sizes, sensitivity). There is no editor yet; without the file the defaults
+  hold, less the touch settings button.
+
 ## Gameplay guide
 
 While the pad plays, the HUD's top corners say what its buttons do now: break, use and pick block
