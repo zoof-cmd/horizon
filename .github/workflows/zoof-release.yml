@@ -7,7 +7,7 @@ name: zoof release
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, release/nightly-android]
     paths:
       - 'crates/**'
       - 'Cargo.*'
@@ -28,6 +28,59 @@ env:
   HORIZON_NIGHTLY: ""  # Filled in release job
 
 jobs:
+  android:
+    name: Signed Android ARM64 APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check release signing configuration
+        env:
+          KEY: ${{ secrets.ARMORIZON_RELEASE_KEYSTORE_BASE64 }}
+          ALIAS: ${{ secrets.ARMORIZON_RELEASE_KEY_ALIAS }}
+          STORE_PASS: ${{ secrets.ARMORIZON_RELEASE_STORE_PASS }}
+          KEY_PASS: ${{ secrets.ARMORIZON_RELEASE_KEY_PASS }}
+        run: |
+          if [[ -z "$KEY" || -z "$ALIAS" || -z "$STORE_PASS" || -z "$KEY_PASS" ]]; then
+            echo "::error::Configure the four ARMORIZON_RELEASE signing secrets before publishing."
+            exit 1
+          fi
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: rust-src
+          targets: wasm32-unknown-unknown,aarch64-linux-android
+      - name: Install Android build tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+          cargo install cargo-ndk --locked
+      - name: Build and verify APK
+        env:
+          KEY: ${{ secrets.ARMORIZON_RELEASE_KEYSTORE_BASE64 }}
+          ARMORIZON_RELEASE_KEY_ALIAS: ${{ secrets.ARMORIZON_RELEASE_KEY_ALIAS }}
+          ARMORIZON_RELEASE_STORE_PASS: ${{ secrets.ARMORIZON_RELEASE_STORE_PASS }}
+          ARMORIZON_RELEASE_KEY_PASS: ${{ secrets.ARMORIZON_RELEASE_KEY_PASS }}
+        run: |
+          umask 077
+          export ARMORIZON_RELEASE_KEYSTORE="$RUNNER_TEMP/armorizon.keystore"
+          trap 'rm -f "$ARMORIZON_RELEASE_KEYSTORE"' EXIT
+          printf '%s' "$KEY" | base64 -d > "$ARMORIZON_RELEASE_KEYSTORE"
+          unset KEY
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/meridian-launcher/Cargo.toml | head -1)
+          bash packaging/android/build-apk.sh --release --version-code "$(date -u +%s)" --version-name "$version" --output-dir "$RUNNER_TEMP/apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: horizon-android
+          path: ${{ runner.temp }}/apk/armorizon-release-arm64-v8a.apk
+          if-no-files-found: error
   # ------------------------------------------------------------------------
   # 1) wasm-std: shared wasm standard library for the game UI.
   # ------------------------------------------------------------------------
@@ -394,8 +447,8 @@ jobs:
   # ------------------------------------------------------------------------
   release:
     name: create release
-    needs: [build, source, sdk, sdk-windows]
-    if: always() && needs.build.result == 'success' && needs.source.result == 'success'
+    needs: [android, build, source, sdk, sdk-windows]
+    if: always() && needs.android.result == 'success' && needs.build.result == 'success' && needs.source.result == 'success'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
@@ -427,7 +480,7 @@ jobs:
       - name: Generate SHA256SUMS
         run: |
           cd dist
-          sha256sum horizon-linux-x86_64.tar.gz horizon-windows-x64.zip horizon-source.tar.gz > SHA256SUMS
+          sha256sum armorizon-release-arm64-v8a.apk horizon-linux-x86_64.tar.gz horizon-windows-x64.zip horizon-source.tar.gz > SHA256SUMS
           for f in horizon-sdk-*.tar.gz; do if [ -f "$f" ]; then sha256sum "$f" >> SHA256SUMS; fi; done
           # Add SDK assets if present
           if [ -f sdk.json ]; then
@@ -469,6 +522,7 @@ jobs:
             --title "$TITLE" --notes "Nightly build from commit ${GITHUB_SHA:0:7}" \
             horizon-linux-x86_64.tar.gz \
             horizon-windows-x64.zip \
+            armorizon-release-arm64-v8a.apk \
             horizon-source.tar.gz \
             SHA256SUMS \
             $SDK_ASSETS
