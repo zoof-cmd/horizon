@@ -71,6 +71,8 @@ pub(super) struct Pads {
     devices: hardware::Devices,
     /// The virtual pad of `horizon-ctl pad`.
     injected: PadState,
+    /// The on-screen touch controls (`touch.rs`).
+    pub(super) touch: touch::TouchPad,
     /// The virtual pad was in use at the last poll.
     virtual_input: bool,
     /// Buttons a `pad ... tap` releases at the next poll.
@@ -164,6 +166,7 @@ mod parity_tests;
 mod radial_play;
 #[cfg(test)]
 mod source_tests;
+mod touch;
 pub(super) use hardware::{PadId, PadRouter};
 
 /// How many of the radial menu's last actions `pad status` lists.
@@ -405,7 +408,8 @@ impl Game<'_> {
         // A registered input source drives in the pad modules' place: they read no pad and act on
         // nothing, as when controllers are off, so a pad's events can't disagree with what the
         // source answers.
-        if !self.settings.controller.enabled || self.input_source.is_some() {
+        // The touch controls read through here too, with the controllers off.
+        if !(self.settings.controller.enabled || self.touch_on()) || self.input_source.is_some() {
             self.pad_output_off();
             self.pad_cancel_inputs(event_loop);
             // The radial menu closed with the pad: its overlay fades out, as for a cancel.
@@ -426,6 +430,8 @@ impl Game<'_> {
             // go of the run's A held in a menu. A held button lets go as the run starts and is
             // held again after it.
             _ if self.scripted_run() => PadState::default(),
+            // Only the touch controls are on.
+            _ if !self.settings.controller.enabled => PadState::default(),
             Some(state) => state,
             None => self.pad.read(),
         };
@@ -474,6 +480,8 @@ impl Game<'_> {
             return;
         }
         let activity = self.pad.activity.observe(&state, &self.settings.controller);
+        // After the activity: fingers don't put the pad in use (its glyphs, its menu focus).
+        state = state.merge(&self.touch_poll());
         for (i, (stick, deadzone)) in [
             (&mut state.left, self.settings.controller.move_deadzone),
             (&mut state.right, self.settings.controller.look_deadzone),
@@ -864,7 +872,7 @@ impl Game<'_> {
 
     fn pad_move_axes(&self) -> Option<[f32; 2]> {
         let settings = &self.settings.controller;
-        if !settings.enabled
+        if !(settings.enabled || self.touch_on())
             || self.pad_in_menu()
             || !self.pad_focused()
             || (self.pad_radial_captures() && self.pad_radial_selects(0))
