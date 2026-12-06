@@ -12,11 +12,15 @@
 #   packaging/android/build-apk.sh --fast              # dev APK, fast profile
 #   packaging/android/build-apk.sh --release \
 #       --version-code 2 --version-name 0.1.4          # signed release APK
+#   packaging/android/build-apk.sh --release --unsigned \
+#       --version-code 2 --version-name 0.1.4          # unsigned, aligned release APK
 #   packaging/android/build-apk.sh --library path/to/libarmorizon.so --output-dir /tmp/out
 #
-# Release builds need ARMORIZON_RELEASE_KEYSTORE, ARMORIZON_RELEASE_KEY_ALIAS,
-# ARMORIZON_RELEASE_STORE_PASS and ARMORIZON_RELEASE_KEY_PASS. No Microsoft client ID is
-# shipped: set HORIZON_MSA_CLIENT_ID yourself if you have your own Azure registration.
+# Signed release builds need ARMORIZON_RELEASE_KEYSTORE, ARMORIZON_RELEASE_KEY_ALIAS,
+# ARMORIZON_RELEASE_STORE_PASS and ARMORIZON_RELEASE_KEY_PASS. With --unsigned the build
+# writes armorizon-release-arm64-v8a-unsigned.apk and stops before signing; sign it later with
+# build-tools/lib/apksigner.jar. No Microsoft client ID is shipped: set HORIZON_MSA_CLIENT_ID
+# yourself if you have your own Azure registration.
 
 set -euo pipefail
 
@@ -24,6 +28,7 @@ profile=release
 library_path=
 output_dir=
 release=0
+unsigned=0
 version_code=
 version_name=
 
@@ -34,12 +39,13 @@ while (($#)); do
     case $1 in
         --profile) profile=${2:?--profile needs a value}; shift 2 ;;
         --release) release=1; shift ;;
+        --unsigned) unsigned=1; shift ;;
         --fast) profile=fast; shift ;;
         --library) library_path=${2:?--library needs a value}; shift 2 ;;
         --output-dir) output_dir=${2:?--output-dir needs a value}; shift 2 ;;
         --version-code) version_code=${2:?--version-code needs a value}; shift 2 ;;
         --version-name) version_name=${2:?--version-name needs a value}; shift 2 ;;
-        -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
@@ -48,6 +54,10 @@ case $profile in
     release|fast) ;;
     *) die "--profile must be release or fast" ;;
 esac
+
+if ((unsigned && !release)); then
+    die '--unsigned requires --release.'
+fi
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 here=$root/packaging/android
@@ -63,11 +73,13 @@ if ((release)); then
     launcher_toml=$root/crates/meridian-launcher/Cargo.toml
     crate_version=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$launcher_toml" | head -n1)
     [[ $version_name == "$crate_version" ]] || die "--version-name $version_name does not match the launcher version $crate_version; bump crates/meridian-launcher/Cargo.toml first."
-    for name in ARMORIZON_RELEASE_KEYSTORE ARMORIZON_RELEASE_KEY_ALIAS \
-        ARMORIZON_RELEASE_STORE_PASS ARMORIZON_RELEASE_KEY_PASS; do
-        [[ -n ${!name:-} ]] || die "set $name before building a release APK."
-    done
-    [[ -f $ARMORIZON_RELEASE_KEYSTORE ]] || die 'ARMORIZON_RELEASE_KEYSTORE must point to an existing keystore file.'
+    if ((!unsigned)); then
+        for name in ARMORIZON_RELEASE_KEYSTORE ARMORIZON_RELEASE_KEY_ALIAS \
+            ARMORIZON_RELEASE_STORE_PASS ARMORIZON_RELEASE_KEY_PASS; do
+            [[ -n ${!name:-} ]] || die "set $name before building a release APK."
+        done
+        [[ -f $ARMORIZON_RELEASE_KEYSTORE ]] || die 'ARMORIZON_RELEASE_KEYSTORE must point to an existing keystore file.'
+    fi
 elif [[ -n ${version_code:-} || -n ${version_name:-} ]]; then
     die '--version-code and --version-name require --release.'
 fi
@@ -182,10 +194,14 @@ done
 [[ -n $output_dir ]] || output_dir=$cargo_output/android
 mkdir -p "$output_dir"
 out=$(cd "$output_dir" && pwd)
-if ((release)); then apk_name=armorizon-release-arm64-v8a.apk; else apk_name=armorizon-dev-arm64-v8a.apk; fi
+if ((unsigned)); then apk_name=armorizon-release-arm64-v8a-unsigned.apk
+elif ((release)); then apk_name=armorizon-release-arm64-v8a.apk
+else apk_name=armorizon-dev-arm64-v8a.apk; fi
 apk=$out/$apk_name
 
-if ((release)); then
+if ((unsigned)); then
+    signing=()
+elif ((release)); then
     signing=(--ks "$ARMORIZON_RELEASE_KEYSTORE" --ks-key-alias "$ARMORIZON_RELEASE_KEY_ALIAS"
         --ks-pass env:ARMORIZON_RELEASE_STORE_PASS --key-pass env:ARMORIZON_RELEASE_KEY_PASS)
 else
@@ -200,7 +216,7 @@ fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/armorizon-apk-XXXXXX")
 trap 'rm -rf "$work"' EXIT
-unsigned=$work/unsigned.apk
+unsigned_apk=$work/unsigned.apk
 aligned=$work/aligned.apk
 signed=$work/signed.apk
 java_lib=$work/libarmorizon_java.so
@@ -240,9 +256,9 @@ fi
 
 resources=$work/res.zip
 "$aapt2" compile --dir "$here/res" -o "$resources"
-"$aapt2" link -o "$unsigned" --manifest "$manifest" -I "$platform" "$resources"
+"$aapt2" link -o "$unsigned_apk" --manifest "$manifest" -I "$platform" "$resources"
 
-python3 - "$unsigned" "$library" "$work/classes.dex" "$java_lib" "$cxx" <<'PY'
+python3 - "$unsigned_apk" "$library" "$work/classes.dex" "$java_lib" "$cxx" <<'PY'
 import sys, zipfile
 apk, *files = sys.argv[1:]
 with zipfile.ZipFile(apk, "a") as z:
@@ -254,7 +270,13 @@ with zipfile.ZipFile(apk, "a") as z:
             z.write(path, "lib/arm64-v8a/" + name, compress_type=zipfile.ZIP_STORED)
 PY
 
-"$zipalign" -P 16 -f 4 "$unsigned" "$aligned"
+"$zipalign" -P 16 -f 4 "$unsigned_apk" "$aligned"
+if ((unsigned)); then
+    "$zipalign" -c -P 16 4 "$aligned"
+    mv "$aligned" "$apk"
+    printf '%s\n' "$apk"
+    exit 0
+fi
 java -jar "$tools/lib/apksigner.jar" sign "${signing[@]}" --v4-signing-enabled false --out "$signed" "$aligned"
 java -jar "$tools/lib/apksigner.jar" verify "$signed"
 "$zipalign" -c -P 16 4 "$signed"
