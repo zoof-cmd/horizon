@@ -2116,6 +2116,8 @@ fn compute_entries(stage: &crate::Stage) -> String {
     let [x, y, z] = stage.workgroup.unwrap_or([1, 1, 1]);
     let size = match stage.dispatch {
         Some(crate::kept::Dispatch::Cells([a, b, c])) => format!("vec3<u32>({a}u, {b}u, {c}u)"),
+        Some(crate::kept::Dispatch::PixelsHalf) => "vec3<u32>(max((vec2<u32>(frame.resolution) + vec2<u32>(1u)) / 2u, vec2<u32>(1u)), 1u)".to_owned(),
+        Some(crate::kept::Dispatch::PixelsQuarter) => "vec3<u32>(max((vec2<u32>(frame.resolution) + vec2<u32>(3u)) / 4u, vec2<u32>(1u)), 1u)".to_owned(),
         _ => "vec3<u32>(vec2<u32>(frame.resolution), 1u)".to_owned(),
     };
     format!(
