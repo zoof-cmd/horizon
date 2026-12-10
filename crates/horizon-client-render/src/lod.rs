@@ -3127,10 +3127,19 @@ impl Lod {
                                         horizon_threads::far_terrain_current();
                                         let mut behind = true;
                                         loop {
+                                            // A wait with no tile queued is idle time: give the
+                                            // sampler's cached columns back while it lasts.
+                                            let mut trimmed = false;
                                             let Some(key) = take_sample_job(
                                                 &shared,
                                                 horizon_threads::RELEASE_POLL,
-                                                horizon_threads::release_if_asked,
+                                                || {
+                                                    if !trimmed {
+                                                        sample.trim_caches();
+                                                        trimmed = true;
+                                                    }
+                                                    horizon_threads::release_if_asked()
+                                                },
                                             ) else {
                                                 return;
                                             };

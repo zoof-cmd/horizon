@@ -583,6 +583,26 @@ impl VanillaLodSampler {
     }
 }
 impl LodSampler for VanillaLodSampler {
+    fn trim_caches(&mut self) {
+        self.islands.trim_caches();
+        let generation = horizon_system::resources::trim_generation();
+        if self.trim_generation == generation {
+            return;
+        }
+        self.trim_generation = generation;
+        if let Some(builder) = &self.builder {
+            let mut requests = builder.shared.requests.lock().unwrap();
+            for key in self.cache.keys() {
+                requests.finished.remove(key);
+            }
+        }
+        self.cache.clear();
+        self.cache.shrink_to_fit();
+        self.order.clear();
+        self.order.shrink_to_fit();
+        self.cache_bytes = 0;
+        horizon_system::resources::release_free_memory();
+    }
     fn fork(&self) -> Option<Box<dyn LodSampler>> {
         Some(Box::new(Self {
             generator: self.generator.clone(),
@@ -615,23 +635,10 @@ impl LodSampler for VanillaLodSampler {
         }
     }
     fn drain_details(&mut self) -> Vec<LodDetail> {
+        self.trim_caches();
         let Some(builder) = &self.builder else {
             return std::mem::take(&mut self.details);
         };
-        let generation = horizon_system::resources::trim_generation();
-        if self.trim_generation != generation {
-            self.trim_generation = generation;
-            let mut requests = builder.shared.requests.lock().unwrap();
-            for key in self.cache.keys() {
-                requests.finished.remove(key);
-            }
-            self.cache.clear();
-            self.cache.shrink_to_fit();
-            self.order.clear();
-            self.order.shrink_to_fit();
-            self.cache_bytes = 0;
-            horizon_system::resources::release_free_memory();
-        }
         while let Ok((key, columns)) = builder.results.try_recv() {
             if !self.cache.contains_key(&key) {
                 self.order.push_back(key);

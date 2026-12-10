@@ -187,6 +187,8 @@ pub type LodDetail = ((i32, i32), Arc<[crate::lod::Column; 256]>);
 
 /// Independent, thread-owned far-terrain sampling state.
 pub trait LodSampler: Send {
+    /// Release reproducible caches on the owning worker after a memory-pressure signal.
+    fn trim_caches(&mut self) {}
     /// Independent sampling state; native detail generation stays with the owner.
     fn fork(&self) -> Option<Box<dyn LodSampler>> {
         None

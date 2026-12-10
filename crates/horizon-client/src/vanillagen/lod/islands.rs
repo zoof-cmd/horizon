@@ -139,7 +139,7 @@ impl EndIslands {
             biome: 0,
         });
     }
-    fn layout(&mut self, cx: i32, cz: i32) -> Arc<[Island]> {
+    pub(super) fn trim_caches(&mut self) {
         let generation = horizon_system::resources::trim_generation();
         if self.trim_generation != generation {
             self.trim_generation = generation;
@@ -150,6 +150,9 @@ impl EndIslands {
             self.bytes = 0;
             horizon_system::resources::release_free_memory();
         }
+    }
+    fn layout(&mut self, cx: i32, cz: i32) -> Arc<[Island]> {
+        self.trim_caches();
         let key = (cx, cz);
         if let Some(islands) = self.cache.get(&key) {
             return islands.clone();
