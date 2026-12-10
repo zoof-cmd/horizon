@@ -5,29 +5,43 @@ use horizon_perf_format::v1::{
 };
 use std::sync::OnceLock;
 
-/// Process-wide baseline for the listed-entity AABB scan. These totals are exposed through
-/// the existing capture counter registry; candidates include removed and unassigned entities.
-pub fn record_entity_query(candidates: u64, matches: u64) {
-    static COUNTERS: OnceLock<[horizon_perf_format::Counter; 3]> = OnceLock::new();
+/// Counts the full-list baseline and actual candidates, separately by logical side.
+pub fn record_entity_query(server: bool, baseline: u64, candidates: u64, matches: u64) {
+    static SERVER: OnceLock<[horizon_perf_format::Counter; 4]> = OnceLock::new();
+    static CLIENT: OnceLock<[horizon_perf_format::Counter; 4]> = OnceLock::new();
+    let (cell, side) = if server {
+        (&SERVER, "server")
+    } else {
+        (&CLIENT, "client")
+    };
     let counters =
-        COUNTERS.get_or_init(|| entity_query_counters(horizon_perf_format::counter_registry()));
-    add_entity_query(counters, candidates, matches);
+        cell.get_or_init(|| entity_query_counters(horizon_perf_format::counter_registry(), side));
+    add_entity_query(counters, baseline, candidates, matches);
 }
 
 fn entity_query_counters(
     registry: &horizon_perf_format::Registry,
-) -> [horizon_perf_format::Counter; 3] {
+    side: &str,
+) -> [horizon_perf_format::Counter; 4] {
+    let labels = &[("logical_side", side)];
     [
-        registry.counter("entity_query.listed.calls", &[]),
-        registry.counter("entity_query.listed.candidates", &[]),
-        registry.counter("entity_query.listed.matches", &[]),
+        registry.counter("entity_query.listed.calls", labels),
+        registry.counter("entity_query.listed.baseline", labels),
+        registry.counter("entity_query.listed.candidates", labels),
+        registry.counter("entity_query.listed.matches", labels),
     ]
 }
 
-fn add_entity_query(counters: &[horizon_perf_format::Counter; 3], candidates: u64, matches: u64) {
+fn add_entity_query(
+    counters: &[horizon_perf_format::Counter; 4],
+    baseline: u64,
+    candidates: u64,
+    matches: u64,
+) {
     counters[0].add(1);
-    counters[1].add(candidates);
-    counters[2].add(matches);
+    counters[1].add(baseline);
+    counters[2].add(candidates);
+    counters[3].add(matches);
 }
 
 #[cfg(test)]
@@ -37,10 +51,12 @@ mod entity_query_tests {
     #[test]
     fn query_counters_sum_calls_candidates_and_matches() {
         let registry = horizon_perf_format::Registry::new();
-        let counters = entity_query_counters(&registry);
-        add_entity_query(&counters, 15, 2);
-        add_entity_query(&counters, 7, 0);
-        assert_eq!(counters.each_ref().map(|c| c.get()), [2, 22, 2]);
+        let counters = entity_query_counters(&registry, "server");
+        let client = entity_query_counters(&registry, "client");
+        add_entity_query(&counters, 20, 15, 2);
+        add_entity_query(&counters, 10, 7, 0);
+        assert_eq!(counters.each_ref().map(|c| c.get()), [2, 30, 22, 2]);
+        assert_eq!(client.each_ref().map(|c| c.get()), [0, 0, 0, 0]);
     }
 }
 

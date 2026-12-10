@@ -1106,6 +1106,9 @@ macro_rules! entity_lists {
 }
 pub(crate) use entity_lists;
 
+#[path = "entity/spatial.rs"]
+pub(super) mod spatial;
+
 macro_rules! direct_entity_edit {
     (Projectile) => {
         false
@@ -1190,6 +1193,10 @@ macro_rules! define_entity_handles {
         }
 
         impl Game<'_> {
+            /// Every list's identity and write generation, in traversal order.
+            pub(super) fn entity_list_stamps(&self) -> Vec<horizon_client::join_seq::ListStamp> {
+                vec![$(self$(.$list)+.stamp()),*]
+            }
             /// Moves every list out; give it back with `restore_entities`.
             pub(super) fn take_entities(&mut self) -> TakenEntities {
                 TakenEntities {

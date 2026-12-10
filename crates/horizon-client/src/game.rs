@@ -1780,6 +1780,7 @@ struct Game<'a> {
     /// (`tick_guests`), rebuilt after any write to the items (a pickup, a
     /// command, an explosion): see `item_columns`.
     pickup_columns: Option<machines::StampedItemColumns>,
+    entity_query_index: std::cell::RefCell<entity::spatial::EntityQueryIndex>,
     /// Where the mobs are, while the block entities tick (potent sulfur gas).
     pass_mobs: Option<potent_sulfur::PassMobs>,
     /// Block-entity positions retained between ticks for client effects.
@@ -12078,6 +12079,7 @@ impl<'a> Game<'a> {
             mod_container_viewers: HashMap::new(),
             item_columns: None,
             pickup_columns: None,
+            entity_query_index: Default::default(),
             pass_mobs: None,
             spawner_tick_positions: Vec::new(),
             trial_spawner_tick_positions: Vec::new(),
