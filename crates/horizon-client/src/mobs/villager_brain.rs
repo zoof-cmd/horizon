@@ -818,7 +818,7 @@ use profession_jobs::*;
 
 /// Tickets taken on a POI: by this villager's memories and by others'
 /// (counted once per search by [`others_tickets`]).
-fn tickets(m: &Mob, others: &crate::fast_hash::FxHashMap<[i32; 3], usize>, p: [i32; 3]) -> usize {
+fn tickets(m: &Mob, others: usize, p: [i32; 3]) -> usize {
     let mut n = 0;
     if let Some(mm) = mem_ref(m) {
         for s in [
@@ -832,7 +832,7 @@ fn tickets(m: &Mob, others: &crate::fast_hash::FxHashMap<[i32; 3], usize>, p: [i
             }
         }
     }
-    n + others.get(&p).copied().unwrap_or(0)
+    n + others
 }
 /// The tickets the other living villagers' POIs take, by POI.
 pub(super) fn others_tickets(
@@ -898,6 +898,7 @@ fn pois_in_range(
     let mut found = Vec::new();
     // Every candidate asks how taken it is: count the others' once.
     let mut taken = None;
+    let mut indexed = None;
     let r2 = i64::from(radius) * i64::from(radius);
     let (cx, cz) = (c[0] >> 4, c[2] >> 4);
     let chunks = radius.div_euclid(16) + 1;
@@ -910,8 +911,21 @@ fn pois_in_range(
                     || (p[2] - c[2]).abs() > radius
                     || dist_sqr(p, c) > r2
                     || !poi_matches(m, f, poi, w.professions)
-                    || tickets(m, taken.get_or_insert_with(|| others_tickets(m, w)), p)
-                        >= poi.max_tickets()
+                    || tickets(
+                        m,
+                        if let Some(index) = w.village {
+                            indexed
+                                .get_or_insert_with(|| index.ticket_counts(w))
+                                .others_at(m.id, p)
+                        } else {
+                            taken
+                                .get_or_insert_with(|| others_tickets(m, w))
+                                .get(&p)
+                                .copied()
+                                .unwrap_or(0)
+                        },
+                        p,
+                    ) >= poi.max_tickets()
                 {
                     return;
                 }
