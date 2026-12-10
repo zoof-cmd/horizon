@@ -2404,6 +2404,26 @@ pub fn decode_proto(
     })
 }
 
+/// Decode the same upgraded record as the full-then-proto load path.
+fn decode_saved_chunk(
+    root: &NamedTag,
+    registry: &BlockRegistry,
+    biomes: &Biomes,
+    tables: Option<&SaveTables>,
+    shape: LevelShape,
+) -> (Option<Chunk>, Option<SavedProto>) {
+    if let Some(mut chunk) = decode_with(root, registry, biomes, tables, shape.column()) {
+        load_light(&root.tag, &mut chunk, shape.sky_light);
+        chunk.entities = horizon_world::chunk::legacy_entities(&root.tag);
+        (Some(chunk), None)
+    } else {
+        (
+            None,
+            decode_proto(root, registry, biomes, tables, shape.column()),
+        )
+    }
+}
+
 /// Read the stored `SkyLight`/`BlockLight` layers of a chunk saved with
 /// `isLightOn` (`SerializableChunkData.read` + `ThreadedLevelLightEngine`),
 /// so it needs no relighting. A missing sky layer repeats the bottom layer of
@@ -6156,6 +6176,50 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         }
         chunk.entities.extend(self.save.load_entities(x, z));
         Some(chunk)
+    }
+    fn load_or_proto(
+        &self,
+        worker: &mut G::Worker,
+        x: i32,
+        z: i32,
+    ) -> std::result::Result<Chunk, crate::streaming::Proto> {
+        // Backends can implement load_chunk and read_tag differently, so retain
+        // their existing two-operation contract.
+        if self.save.backend.is_some() {
+            return match self.load(x, z) {
+                Some(chunk) => Ok(chunk),
+                None => Err(self.proto(worker, x, z)),
+            };
+        }
+        self.save
+            .tables
+            .get_or_init(|| Arc::new(SaveTables::new(&self.registry)));
+        let root = match self.save.try_read_record("region", x, z) {
+            Ok(root) => root,
+            // Preserve the existing fallback on read failures.
+            Err(()) => return Err(self.proto(worker, x, z)),
+        };
+        let (chunk, saved) = root.as_ref().map_or((None, None), |root| {
+            decode_saved_chunk(
+                root,
+                self.registry.registry,
+                &self.biomes,
+                self.save.tables.get().map(|tables| &**tables),
+                self.save.shape,
+            )
+        });
+        if let Some(mut chunk) = chunk {
+            for section in &mut chunk.sections {
+                Arc::make_mut(section).compact();
+            }
+            chunk.entities.extend(self.save.load_entities(x, z));
+            return Ok(chunk);
+        }
+        let mut proto = self.inner.proto(worker, x, z);
+        if let Some(saved) = saved {
+            self.inner.restore_proto(&mut proto, saved);
+        }
+        Err(proto)
     }
     fn lod_surface(&self, worker: &mut G::Worker, x: i32, z: i32) -> Option<crate::lod::Surface> {
         // Resident/visited summaries override this procedural fallback in the LOD cache.

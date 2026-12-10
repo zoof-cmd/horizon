@@ -1127,6 +1127,49 @@ fn unopened_pending_containers_save_their_loot_table() {
 }
 
 #[test]
+fn single_record_decode_matches_full_then_proto() {
+    let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let assets = crate::assets::Assets::load(&root).expect("assets");
+    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+        root,
+    ))
+    .expect("biomes");
+    let shape = LevelShape::OVERWORLD;
+    for status in ["minecraft:full", "minecraft:features", "minecraft:empty"] {
+        let tag = horizon_core::nbt::parse_snbt(&format!(
+            r#"{{xPos:2,zPos:-3,yPos:-4,Status:"{status}",sections:[]}}"#
+        ))
+        .unwrap()
+        .0;
+        let record = NamedTag {
+            name: "".into(),
+            tag,
+        };
+        let old_full = decode_with(&record, assets.registry, &biomes, None, shape.column());
+        let old_proto = decode_proto(&record, assets.registry, &biomes, None, shape.column());
+        let (full, proto) = decode_saved_chunk(&record, assets.registry, &biomes, None, shape);
+        assert_eq!(full.is_some(), old_full.is_some(), "{status}");
+        assert_eq!(proto.is_some(), old_proto.is_some(), "{status}");
+        if let (Some(actual), Some(expected)) = (full, old_full) {
+            assert_eq!((actual.x, actual.z), (expected.x, expected.z));
+            assert_eq!(actual.sections.len(), expected.sections.len());
+        }
+        if let (Some(actual), Some(expected)) = (proto, old_proto) {
+            assert_eq!(actual.decorated, expected.decorated);
+            assert_eq!(
+                (actual.column.x, actual.column.z),
+                (expected.column.x, expected.column.z)
+            );
+            assert_eq!(actual.entities, expected.entities);
+            assert_eq!(actual.block_entities, expected.block_entities);
+        }
+    }
+}
+
+#[test]
 fn a_tall_level_saves_and_loads_its_whole_height() {
     let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
         return;
