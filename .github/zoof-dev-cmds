@@ -1,0 +1,3 @@
+cargo fmt --all -- --check 2>&1 | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo test --profile fast --locked -p horizon-client --lib -- region_open_error_is_not_cached_as_absent single_record_decode_matches_full_then_proto 2>&1 | grep -E "^test |panicked|test result|^error" | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo clippy --profile fast --locked -p horizon-client -p horizon-client-render --all-targets 2>&1 | grep -E "^(warning|error)|^\s+-->" | head -60; test ${PIPESTATUS[0]} -eq 0
