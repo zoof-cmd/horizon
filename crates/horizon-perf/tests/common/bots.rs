@@ -185,6 +185,7 @@ pub fn capture() -> Vec<Field> {
         worst,
         wall_ms_total: MEAN_TICK_MS * TICKS as f64,
         cpu_ms_total: 98.0 * TICKS as f64,
+        wall_distributions: Vec::new(),
     }));
 
     for block in 0..24u32 {

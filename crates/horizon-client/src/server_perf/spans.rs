@@ -3,7 +3,7 @@ use crate::fast_hash::FxHashMap;
 use crate::spans::Span;
 use horizon_perf_format::Interner;
 use horizon_perf_format::v1::{
-    Histogram, Side, SpanBlock, SpanCost, SpanSummary, SpanTotal, Unit, WorstUnit,
+    Histogram, Side, SpanBlock, SpanCost, SpanSummary, SpanTotal, Unit, WallDistribution, WorstUnit,
 };
 
 /// Seconds one `SpanBlock` of frames covers (and one block of the per-player traffic).
@@ -20,6 +20,59 @@ pub const HISTOGRAM_EDGES_MS: [f32; 14] = [
 ];
 
 type Key = (&'static str, &'static str);
+
+// These are distinct existing phase spans; each is summed across levels for a tick.
+const PHASES: &[&str] = &[
+    "tick_mobs",
+    "tick_items",
+    "tick_general",
+    "tick_boats",
+    "tick_carts",
+    "tick_armor_stands",
+    "tick_tridents",
+    "tick_rockets",
+    "ordered_ticks",
+    "tick_block_entities",
+    "tick_scheduled",
+    "select_random_tick_chunks",
+    "random_ticks",
+];
+const MAX_DISTRIBUTION_UNITS: usize = 100_000;
+
+#[derive(Default)]
+struct Distribution {
+    values: Vec<f32>,
+    incomplete: bool,
+}
+
+impl Distribution {
+    fn record(&mut self, value: f32) {
+        if !value.is_finite() || value < 0.0 || self.values.len() == MAX_DISTRIBUTION_UNITS {
+            self.values.clear();
+            self.incomplete = true;
+        }
+        if !self.incomplete {
+            self.values.push(value);
+        }
+    }
+
+    fn finish(mut self, name: u32) -> Option<WallDistribution> {
+        if self.incomplete || self.values.is_empty() {
+            return None;
+        }
+        self.values.sort_unstable_by(f32::total_cmp);
+        let n = self.values.len();
+        let percentile = |p: usize| self.values[(n * p).div_ceil(100) - 1];
+        Some(WallDistribution {
+            name,
+            count: n as u64,
+            p50_ms: percentile(50),
+            p95_ms: percentile(95),
+            p99_ms: percentile(99),
+            max_ms: self.values[n - 1],
+        })
+    }
+}
 
 /// Wall and CPU milliseconds of one span under one parent, and the units it ran in.
 #[derive(Clone, Copy, Default)]
@@ -227,6 +280,8 @@ pub struct SpanRecorder {
     wall_total: f64,
     cpu_total: f64,
     timing: horizon_perf_format::TimingRecorder,
+    wall_distribution: Distribution,
+    phase_distributions: Vec<Distribution>,
     histogram: [u64; HISTOGRAM_EDGES_MS.len() + 1],
     worst: Vec<Worst>,
     recorded: u64,
@@ -257,6 +312,8 @@ impl SpanRecorder {
             wall_total: 0.0,
             cpu_total: 0.0,
             timing: horizon_perf_format::TimingRecorder::default(),
+            wall_distribution: Distribution::default(),
+            phase_distributions: (0..PHASES.len()).map(|_| Distribution::default()).collect(),
             histogram: [0; HISTOGRAM_EDGES_MS.len() + 1],
             worst: Vec::new(),
             recorded: 0,
@@ -299,6 +356,17 @@ impl SpanRecorder {
         self.units += 1;
         self.count += 1;
         self.timing.record(wall_ms);
+        self.wall_distribution.record(wall_ms);
+        if !spans.is_empty() {
+            for (i, name) in PHASES.iter().enumerate() {
+                let ms = spans
+                    .iter()
+                    .filter(|span| span.name == *name)
+                    .map(|span| span.ms)
+                    .sum();
+                self.phase_distributions[i].record(ms);
+            }
+        }
         self.recorded += spans.len() as u64;
         self.wall_total += f64::from(wall_ms);
         self.cpu_total += f64::from(cpu_ms);
@@ -374,6 +442,15 @@ impl SpanRecorder {
                 .then(a.counter.cmp(&b.counter))
         });
         let thread = strings.intern(self.thread);
+        let mut wall_distributions = Vec::new();
+        if let Some(tick) = self.wall_distribution.finish(0) {
+            wall_distributions.push(tick);
+        }
+        for (name, distribution) in PHASES.iter().zip(self.phase_distributions) {
+            if let Some(phase) = distribution.finish(strings.intern(name)) {
+                wall_distributions.push(phase);
+            }
+        }
         let summary = SpanSummary {
             side: self.side as i32,
             thread,
@@ -411,7 +488,88 @@ impl SpanRecorder {
             wall_ms_total: self.wall_total,
             cpu_ms_total: self.cpu_total,
             timing: self.timing.finish(),
+            wall_distributions,
         };
         (last, summary)
+    }
+}
+
+#[cfg(test)]
+mod distributions_tests {
+    use super::*;
+
+    #[test]
+    fn percentile_nearest_rank_and_invalid_samples() {
+        let mut distribution = Distribution::default();
+        for n in 1..=100 {
+            distribution.record(n as f32);
+        }
+        let result = distribution.finish(3).unwrap();
+        assert_eq!(
+            (
+                result.count,
+                result.p50_ms,
+                result.p95_ms,
+                result.p99_ms,
+                result.max_ms
+            ),
+            (100, 50.0, 95.0, 99.0, 100.0)
+        );
+        let mut invalid = Distribution::default();
+        invalid.record(f32::NAN);
+        invalid.record(1.0);
+        assert!(invalid.finish(0).is_none());
+    }
+
+    #[test]
+    fn phase_distribution_sums_levels_and_includes_absent_phases() {
+        let mut strings = Interner::default();
+        let mut recorder = SpanRecorder::new("tick", Side::Server, Unit::Tick);
+        let make = |name, ms| Span {
+            name,
+            ms,
+            cpu_ms: ms,
+            depth: 0,
+        };
+        for (counter, spans) in [
+            vec![make("tick_mobs", 2.0), make("tick_mobs", 3.0)],
+            vec![make("tick_block_entities", 7.0)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            recorder.unit(
+                Tick {
+                    t: counter as f64,
+                    counter: counter as u64,
+                    wall_ms: 10.0,
+                    cpu_ms: None,
+                    spans: &spans,
+                },
+                &mut strings,
+            );
+        }
+        let (_, summary) = recorder.finish(&mut strings);
+        let entries = strings.take_new(Side::Server);
+        let id = entries
+            .iter()
+            .find(|entry| entry.text == "tick_mobs")
+            .unwrap()
+            .id;
+        let mobs = summary
+            .wall_distributions
+            .iter()
+            .find(|d| d.name == id)
+            .unwrap();
+        assert_eq!(
+            (mobs.count, mobs.p50_ms, mobs.p95_ms, mobs.max_ms),
+            (2, 0.0, 5.0, 5.0)
+        );
+        let tick = summary
+            .wall_distributions
+            .iter()
+            .find(|d| d.name == 0)
+            .unwrap();
+        assert_eq!((tick.count, tick.p99_ms), (2, 10.0));
     }
 }

@@ -461,6 +461,18 @@ message TimingSummary {
   double slowest_01pct_ms = 3;
 }
 
+// Nearest-rank wall-time percentiles across capture units. Stage samples cover
+// only units with span detail; a missing stage in such a unit counts as zero.
+// Name is zero for the whole tick or frame.
+message WallDistribution {
+  uint32 name = 1;
+  uint64 count = 2;
+  float p50_ms = 3;
+  float p95_ms = 4;
+  float p99_ms = 5;
+  float max_ms = 6;
+}
+
 message SpanSummary {
   Side side = 1;
   // String id of the thread name.
@@ -476,6 +488,7 @@ message SpanSummary {
   double wall_ms_total = 8;
   double cpu_ms_total = 9;
   TimingSummary timing = 10;
+  repeated WallDistribution wall_distributions = 11;
 }
 
 // Chunk-worker CPU by job kind.
