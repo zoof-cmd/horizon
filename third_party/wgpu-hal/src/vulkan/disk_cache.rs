@@ -39,6 +39,9 @@ struct Shared {
 /// isn't set or the driver refuses a cache.
 pub(super) fn open(device: &ash::Device, properties: &vk::PhysicalDeviceProperties) -> Option<DiskCache> {
     let path = PathBuf::from(std::env::var_os(VARIABLE)?);
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        let _ = std::fs::create_dir_all(parent);
+    }
     // Taken off the disk before the driver reads it: if data it doesn't like crashes it, the
     // next start doesn't load it again.
     let data = std::fs::read(&path)
