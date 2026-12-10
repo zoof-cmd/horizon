@@ -355,6 +355,9 @@ pub struct NativePost {
     named: Option<([u32; 2], Vec<wgpu::TextureView>)>,
     /// The pack's `[[resource]]`s, sized to the world (none without).
     kept: Option<kept::KeptStore>,
+    /// The requested Hi-Z view and its level-count uniform.
+    hiz: Option<(wgpu::TextureView, wgpu::Buffer)>,
+    wants_hiz: bool,
     /// The screen's colour format, the world target's too.
     format: wgpu::TextureFormat,
     /// The decode, the picture and the tonemap.
@@ -1272,6 +1275,23 @@ impl NativePost {
                 texture_entry(POST_OPAQUE_COLOR_BINDING, float),
             ]);
         }
+        if manifest.hiz.is_some() {
+            use horizon_shader_api::stages::{HIZ_BINDING, HIZ_LEVELS_BINDING};
+            entries.push(texture_entry(
+                HIZ_BINDING,
+                wgpu::TextureSampleType::Float { filterable: false },
+            ));
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: HIZ_LEVELS_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+        }
         entries.extend(pack_texture_entries(frame.textures.len()));
         entries
             .extend((0..targets.len() as u32).map(|j| {
@@ -1373,6 +1393,8 @@ impl NativePost {
             named: None,
             plan,
             kept,
+            hiz: None,
+            wants_hiz: manifest.hiz.is_some(),
             format,
             display,
             upscalable: tonemap_lets_taa_upscale(tonemap),
@@ -1418,6 +1440,24 @@ impl NativePost {
             self.opaque = Some(frame.opaque_views());
             self.groups = None;
         }
+    }
+
+    pub(super) fn set_hiz(&mut self, device: &wgpu::Device, hiz: &super::hiz::HiZ) {
+        use wgpu::util::DeviceExt;
+        if self
+            .hiz
+            .as_ref()
+            .is_some_and(|(view, _)| view == &hiz.full_view)
+        {
+            return;
+        }
+        let levels = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Shader pack Hi-Z levels"),
+            contents: bytemuck::cast_slice(&[hiz.mips, 0u32, 0, 0]),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        self.hiz = Some((hiz.full_view.clone(), levels));
+        self.groups = None;
     }
 
     /// Makes what the chain draws into and its groups (`make`), where they are missing or of
@@ -1605,6 +1645,20 @@ impl NativePost {
                     wgpu::BindGroupEntry {
                         binding: POST_OPAQUE_COLOR_BINDING,
                         resource: wgpu::BindingResource::TextureView(color),
+                    },
+                ]);
+            }
+            if self.wants_hiz {
+                use horizon_shader_api::stages::{HIZ_BINDING, HIZ_LEVELS_BINDING};
+                let (view, levels) = self.hiz.as_ref().expect("Hi-Z fitted before post");
+                entries.extend([
+                    wgpu::BindGroupEntry {
+                        binding: HIZ_BINDING,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: HIZ_LEVELS_BINDING,
+                        resource: levels.as_entire_binding(),
                     },
                 ]);
             }

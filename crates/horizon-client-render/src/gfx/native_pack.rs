@@ -894,6 +894,9 @@ impl NativePack {
         }
         if let Some(hiz) = &mut self.hiz {
             hiz.fit(device, [depth.width(), depth.height()]);
+            if let Some(pyramid) = &hiz.pyramid {
+                self.post.set_hiz(device, pyramid);
+            }
         }
         if self.frame.fit_opaque(device, depth, color) {
             self.post.refresh_opaque(&self.frame);
@@ -965,6 +968,7 @@ impl NativePack {
         {
             hiz.fit(device, size);
             if let Some(pyramid) = &hiz.pyramid {
+                self.post.set_hiz(device, pyramid);
                 pyramid.build(device, encoder, &hiz.pipelines, depth);
             }
         }
