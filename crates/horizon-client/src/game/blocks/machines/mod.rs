@@ -23,7 +23,9 @@ use horizon_client::{
     containers::{BlockEntity, HOPPER_SLOTS, ModContainer},
     fast_hash::FxHashMap,
     items::{ItemStack, Items},
+    join_seq::ListStamp,
     mobs::Mob,
+    mobs::seen_grid::SeenGrid,
     save,
     world::World,
 };
@@ -40,9 +42,33 @@ use horizon_world::{
 use mod_api::{
     self, BlockSide, Capability, ENTITY_AUTOMATION, EntityRef, ItemResource, ResourceHandler,
 };
-use std::{borrow::Cow, ops::ControlFlow, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, ops::ControlFlow, sync::Arc};
 
 type Pos = (i32, i32, i32);
+
+/// Vanilla container entities in list order, rebuilt after any vehicle write.
+#[derive(Default)]
+pub(super) struct ContainerEntityIndex {
+    built: RefCell<Option<(ListStamp, ListStamp, SeenGrid, Vec<(u32, Aabb)>)>>,
+}
+
+fn indexed_container_entities(grid: &SeenGrid, entries: &[(u32, Aabb)], area: Aabb) -> Vec<u32> {
+    let mut candidates = Vec::new();
+    if !grid.candidates(area, &mut candidates) {
+        return entries
+            .iter()
+            .filter(|(_, bounds)| bounds.intersects(area))
+            .map(|(id, _)| *id)
+            .collect();
+    }
+    candidates
+        .into_iter()
+        .filter_map(|i| {
+            let (id, bounds) = entries[i as usize];
+            bounds.intersects(area).then_some(id)
+        })
+        .collect()
+}
 
 /// What item automation reaches among the entities at its target (`ENTITY_AUTOMATION`).
 enum AutomationEntity {
@@ -63,12 +89,24 @@ enum ContainerTarget<'a> {
 pub(super) struct HopperState {
     pub(super) cooldown: i32,
     ticked: i64,
+    push_failure: Option<HopperFailure>,
+    pull_failure: Option<HopperFailure>,
+}
+
+/// The storage revisions cover every mutable block-entity access, replacement
+/// and reload. Block states and both halves of a double chest are included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HopperFailure {
+    hopper: (Pos, u64, BlockStateId, Option<u32>),
+    parts: [Option<(Pos, usize, u64, BlockStateId, Option<u32>)>; 2],
 }
 impl Default for HopperState {
     fn default() -> Self {
         Self {
             cooldown: -1,
             ticked: 0,
+            push_failure: None,
+            pull_failure: None,
         }
     }
 }
@@ -79,6 +117,8 @@ impl HopperState {
         Self {
             cooldown,
             ticked: 0,
+            push_failure: None,
+            pull_failure: None,
         }
     }
 
@@ -1570,7 +1610,9 @@ impl Game<'_> {
                 Some([front.0, front.1, front.2]),
                 None,
             );
-            return self.eject_into(pos, hopper, &target, face);
+            return self.cached_block_transfer(pos, &target, true, |game| {
+                game.eject_into(pos, hopper, &target, face)
+            });
         }
         let Some(found) = self.automation_entity_at(
             [
@@ -1593,6 +1635,86 @@ impl Game<'_> {
                 self.eject_into_part(hopper, &part, [front.0, front.1, front.2])
             }
         }
+    }
+    /// Cache only ordinary block inventories without mods or pending loot.
+    /// The block entity store revises a position on every mutable borrow, so
+    /// UI, commands, automation, replacement and chunk reload all invalidate.
+    fn hopper_failure_key(&self, pos: Pos, other: &View) -> Option<HopperFailure> {
+        if !mod_api::__private::mods().is_empty()
+            || mod_api::__private::listened(mod_api::HookId::InventoryMoveItem)
+            || mod_api::__private::listened(mod_api::HookId::PrepareHopperTransfer)
+            || mod_api::__private::listened(mod_api::HookId::HopperInventorySearch)
+            || !matches!(other.kind, Kind::Generic | Kind::Hopper)
+            || other.container.is_some()
+            || other.parts.is_empty()
+            || other.parts.len() > 2
+        {
+            return None;
+        }
+        let revision = |p: Pos| {
+            let chunk = self.world.chunks.get(&(p.0 >> 4, p.2 >> 4))?;
+            if chunk
+                .saved
+                .as_ref()
+                .is_some_and(|s| s.pending_loot.contains_key(&p))
+                || !matches!(
+                    self.world.block_entities.get(&p),
+                    Some(BlockEntity::Chest(_))
+                )
+            {
+                return None;
+            }
+            Some((
+                self.world.block_entities.revision(&p)?,
+                self.world.block(p.0, p.1, p.2),
+            ))
+        };
+        let (own_revision, own_state) = revision(pos)?;
+        let mut parts = [None; 2];
+        for (i, &(p, len)) in other.parts.iter().enumerate() {
+            let (version, state) = revision(p)?;
+            parts[i] = Some((p, len, version, state, self.world.container_stack_limit(p)));
+        }
+        Some(HopperFailure {
+            hopper: (
+                pos,
+                own_revision,
+                own_state,
+                self.world.container_stack_limit(pos),
+            ),
+            parts,
+        })
+    }
+
+    fn cached_block_transfer(
+        &mut self,
+        pos: Pos,
+        other: &View,
+        push: bool,
+        transfer: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        let before = self.hopper_failure_key(pos, other);
+        let cached = self.hoppers.get(&pos).and_then(|state| {
+            if push {
+                state.push_failure
+            } else {
+                state.pull_failure
+            }
+        });
+        if before.is_some() && before == cached {
+            return false;
+        }
+        let moved = transfer(self);
+        let after = (!moved)
+            .then(|| self.hopper_failure_key(pos, other))
+            .flatten();
+        let state = self.hoppers.entry(pos).or_default();
+        if push {
+            state.push_failure = after;
+        } else {
+            state.pull_failure = after;
+        }
+        moved
     }
     /// Where a container is in the world for the mods: its block, or the block a chest
     /// boat or minecart is in (its view sits under a placeholder key).
@@ -1768,7 +1890,11 @@ impl Game<'_> {
             return Some(moved);
         }
         let source_hopper = (source.kind == Kind::Hopper).then_some(above);
-        Some(self.suck_from_slots(source_hopper, &source, hopper))
+        Some(
+            self.cached_block_transfer((x, y, z), &source, false, |game| {
+                game.suck_from_slots(source_hopper, &source, hopper)
+            }),
+        )
     }
     /// `HopperBlockEntity.tryTakeInItemFromSlot` over the `DOWN` face of `source`.
     fn suck_from_slots(
@@ -1816,33 +1942,38 @@ impl Game<'_> {
     /// The alive container entities (`EntitySelector.CONTAINER_ENTITY_SELECTOR`: chest and
     /// hopper minecarts, chest boats) whose box meets the 1x1x1 box around `at`.
     fn container_entities_at(&self, at: [f64; 3]) -> Vec<u32> {
-        let meets = |b: horizon_core::geometry::Aabb| {
-            let (lo, hi) = (b.min_position(), b.max_position());
-            lo.x < at[0] + 0.5
-                && hi.x > at[0] - 0.5
-                && lo.y < at[1] + 0.5
-                && hi.y > at[1] - 0.5
-                && lo.z < at[2] + 0.5
-                && hi.z > at[2] - 0.5
-        };
-        let mut found: Vec<u32> = self
-            .carts
-            .iter()
-            .filter(|c| {
-                matches!(
-                    c.kind,
-                    super::minecarts::CartKind::Chest | super::minecarts::CartKind::Hopper
-                ) && meets(c.bounds())
-            })
-            .map(|c| c.id)
-            .collect();
-        found.extend(
-            self.boats
+        let mut index = self.container_entity_index.built.borrow_mut();
+        let stamps = (self.carts.stamp(), self.boats.stamp());
+        if !index
+            .as_ref()
+            .is_some_and(|(carts, boats, _, _)| (*carts, *boats) == stamps)
+        {
+            let mut entries: Vec<_> = self
+                .carts
                 .iter()
-                .filter(|b| b.chest && meets(b.bounds()))
-                .map(|b| b.id),
+                .filter(|c| {
+                    matches!(
+                        c.kind,
+                        super::minecarts::CartKind::Chest | super::minecarts::CartKind::Hopper
+                    )
+                })
+                .map(|c| (c.id, c.bounds()))
+                .collect();
+            entries.extend(
+                self.boats
+                    .iter()
+                    .filter(|b| b.chest)
+                    .map(|b| (b.id, b.bounds())),
+            );
+            let grid = SeenGrid::new(entries.iter().map(|(_, bounds)| *bounds));
+            *index = Some((stamps.0, stamps.1, grid, entries));
+        }
+        let (_, _, grid, entries) = index.as_ref().unwrap();
+        let area = Aabb::new(
+            Vec3::new(at[0] - 0.5, at[1] - 0.5, at[2] - 0.5),
+            Vec3::new(at[0] + 0.5, at[1] + 0.5, at[2] + 0.5),
         );
-        found
+        indexed_container_entities(grid, entries, area)
     }
     /// The index `RandomSource.nextInt(len)` picks of `len` candidates: the level's one draw,
     /// none for no candidate.
@@ -2392,6 +2523,164 @@ impl Game<'_> {
 }
 
 #[cfg(test)]
+mod hopper_failure_cache_tests {
+    use super::*;
+    use crate::game::native_entity_refs::tests::with_game;
+
+    #[test]
+    fn entity_index_matches_ordered_aabb_scan() {
+        let entries: Vec<_> = (0..300)
+            .map(|i| {
+                let x = f64::from(i % 23 - 11) * 2.3;
+                let z = f64::from(i / 23 - 6) * 1.7;
+                (
+                    i as u32,
+                    Aabb::new(Vec3::new(x, 63.5, z), Vec3::new(x + 1.4, 64.5, z + 1.4)),
+                )
+            })
+            .collect();
+        let grid = SeenGrid::new(entries.iter().map(|(_, bounds)| *bounds));
+        for x in -25..25 {
+            for z in -15..15 {
+                let area = Aabb::new(
+                    Vec3::new(f64::from(x), 64.0, f64::from(z)),
+                    Vec3::new(f64::from(x + 1), 65.0, f64::from(z + 1)),
+                );
+                let expected: Vec<_> = entries
+                    .iter()
+                    .filter(|(_, b)| b.intersects(area))
+                    .map(|(id, _)| *id)
+                    .collect();
+                assert_eq!(indexed_container_entities(&grid, &entries, area), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn entity_index_matches_scan_after_movement() {
+        let mut entries = vec![
+            (
+                4,
+                Aabb::new(Vec3::new(-20.0, 64.0, 0.0), Vec3::new(-19.0, 65.0, 1.0)),
+            ),
+            (
+                9,
+                Aabb::new(Vec3::new(0.0, 64.0, 0.0), Vec3::new(1.0, 65.0, 1.0)),
+            ),
+        ];
+        let mut grid = SeenGrid::new(entries.iter().map(|(_, bounds)| *bounds));
+        let area = Aabb::new(Vec3::new(0.0, 64.0, 0.0), Vec3::new(1.0, 65.0, 1.0));
+        assert_eq!(indexed_container_entities(&grid, &entries, area), vec![9]);
+        entries[0].1 = area;
+        grid.update(0, area);
+        assert_eq!(
+            indexed_container_entities(&grid, &entries, area),
+            vec![4, 9]
+        );
+    }
+
+    fn place(game: &mut Game<'_>, pos: Pos, block: &str, slots: Vec<Option<ItemStack>>) {
+        let state = game.pack.assets.registry.default_state(block).unwrap();
+        game.world.set(pos.0, pos.1, pos.2, state).unwrap();
+        game.world
+            .block_entities
+            .insert(pos, BlockEntity::Chest(slots));
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn empty_source_change_transfers_on_next_tick() {
+        with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            let hopper = (8, 64, 8);
+            let source = (8, 65, 8);
+            place(game, hopper, "minecraft:hopper", vec![None; 5]);
+            place(game, source, "minecraft:barrel", vec![None; 27]);
+            game.tick_hopper(hopper);
+            let cached = game.hoppers[&hopper]
+                .pull_failure
+                .expect("empty source cached");
+            game.tick_hopper(hopper);
+            assert_eq!(game.hoppers[&hopper].pull_failure, Some(cached));
+            game.world
+                .block_entities
+                .get_mut(&source)
+                .unwrap()
+                .slots_mut()[0] = Some(ItemStack::new("minecraft:stone", 1));
+            game.tick_hopper(hopper);
+            assert_eq!(
+                game.world.block_entities[&hopper].slots()[0]
+                    .as_ref()
+                    .unwrap()
+                    .count,
+                1
+            );
+            assert!(game.world.block_entities[&source].slots()[0].is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn full_target_change_and_replacement_transfer_on_next_tick() {
+        with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            let hopper = (8, 64, 8);
+            let target = (8, 63, 8);
+            let full = vec![Some(ItemStack::new("minecraft:stone", 64)); 27];
+            place(
+                game,
+                hopper,
+                "minecraft:hopper",
+                vec![
+                    Some(ItemStack::new("minecraft:stone", 2)),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+            );
+            place(game, target, "minecraft:barrel", full.clone());
+            game.tick_hopper(hopper);
+            assert!(game.hoppers[&hopper].push_failure.is_some());
+            game.tick_hopper(hopper);
+            game.world
+                .block_entities
+                .get_mut(&target)
+                .unwrap()
+                .slots_mut()[0] = None;
+            game.tick_hopper(hopper);
+            assert_eq!(
+                game.world.block_entities[&target].slots()[0]
+                    .as_ref()
+                    .unwrap()
+                    .count,
+                1
+            );
+
+            game.hoppers.get_mut(&hopper).unwrap().cooldown = 0;
+            game.world
+                .block_entities
+                .insert(target, BlockEntity::Chest(full));
+            game.tick_hopper(hopper);
+            assert!(game.hoppers[&hopper].push_failure.is_some());
+            place(game, target, "minecraft:barrel", vec![None; 27]);
+            game.tick_hopper(hopper);
+            assert_eq!(
+                game.world.block_entities[&target].slots()[0]
+                    .as_ref()
+                    .unwrap()
+                    .count,
+                1
+            );
+        });
+    }
+}
+
+#[cfg(test)]
 mod brewing_fuel_transfer_tests {
     use super::*;
     use crate::game::native_entity_refs::tests::with_game;
@@ -2494,6 +2783,41 @@ mod brewing_fuel_transfer_tests {
     #[ignore = "daily"]
     fn empty_hopper_dispatches_prepare_transfer() {
         check_prepare_transfer(false);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn hopper_cache_is_disabled_with_prepare_hook() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "prepare_probe",
+            Box::new(PrepareProbe {
+                calls: calls.clone(),
+                fill: false,
+            }),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                game.world
+                    .chunks
+                    .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+                for (pos, block, size) in [
+                    ((8, 64, 8), "minecraft:hopper", 5),
+                    ((8, 65, 8), "minecraft:barrel", 27),
+                ] {
+                    let state = game.pack.assets.registry.default_state(block).unwrap();
+                    game.world.set(pos.0, pos.1, pos.2, state).unwrap();
+                    game.world
+                        .block_entities
+                        .insert(pos, BlockEntity::Chest(vec![None; size]));
+                }
+                game.tick_hopper((8, 64, 8));
+                game.tick_hopper((8, 64, 8));
+                assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+                assert!(game.hoppers[&(8, 64, 8)].pull_failure.is_none());
+            });
+        });
     }
 
     #[test]
