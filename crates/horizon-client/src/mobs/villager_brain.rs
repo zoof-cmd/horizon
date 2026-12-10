@@ -816,8 +816,7 @@ mod profession_jobs;
 pub use profession_jobs::poi_at;
 use profession_jobs::*;
 
-/// Tickets taken on a POI: by this villager's memories and by others'
-/// (counted once per search by [`others_tickets`]).
+/// Tickets taken on a POI: by this villager's memories and by others'.
 fn tickets(m: &Mob, others: usize, p: [i32; 3]) -> usize {
     let mut n = 0;
     if let Some(mm) = mem_ref(m) {
