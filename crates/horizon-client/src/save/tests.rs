@@ -1,5 +1,20 @@
 use crate::mobs::spawner::SpawnDataExt;
 
+#[test]
+fn region_open_error_is_not_cached_as_absent() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("r.0.0.mca");
+    std::fs::create_dir(&path).unwrap();
+    let cache = RegionCache::default();
+    assert!(cached_region(&cache, (0, 0), &path, false).is_err());
+    std::fs::remove_dir(&path).unwrap();
+    assert!(
+        cached_region(&cache, (0, 0), &path, false)
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// A bare file name lives in the working directory: syncing its folder syncs `.`, not the
 /// empty path, so a durable write there that renamed its file into place also succeeds.
 #[test]
@@ -1111,15 +1126,26 @@ fn unopened_pending_containers_save_their_loot_table() {
 
 #[test]
 fn single_record_decode_matches_full_then_proto() {
-    let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
-        return;
-    };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
-        root,
-    ))
+    let root = tempfile::tempdir().unwrap();
+    let biome_folder = root.path().join("data/minecraft/worldgen/biome");
+    std::fs::create_dir_all(&biome_folder).unwrap();
+    std::fs::write(biome_folder.join("plains.json"), "{}").unwrap();
+    let biomes = Biomes::load_for_server(
+        &horizon_assets::resource_source::ResourceRoot::directory(root.path().to_path_buf()),
+    )
     .expect("biomes");
+    let registry = BlockRegistry::from_nbt(&Tag::compound([
+        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+        (
+            "states",
+            Tag::List(vec![Tag::compound([(
+                "id",
+                Tag::String("minecraft:air".into()),
+            )])]),
+        ),
+        ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
+    ]))
+    .expect("registry");
     let shape = LevelShape::OVERWORLD;
     for status in ["minecraft:full", "minecraft:features", "minecraft:empty"] {
         let tag = horizon_core::nbt::parse_snbt(&format!(
@@ -1131,9 +1157,11 @@ fn single_record_decode_matches_full_then_proto() {
             name: "".into(),
             tag,
         };
-        let old_full = decode_with(&record, assets.registry, &biomes, None, shape.column());
-        let old_proto = decode_proto(&record, assets.registry, &biomes, None, shape.column());
-        let (full, proto) = decode_saved_chunk(&record, assets.registry, &biomes, None, shape);
+        let old_full = decode_with(&record, &registry, &biomes, None, shape.column());
+        let old_proto = decode_proto(&record, &registry, &biomes, None, shape.column());
+        let (full, proto) = decode_saved_chunk(&record, &registry, &biomes, None, shape);
+        assert_eq!(full.is_some(), status == "minecraft:full");
+        assert_eq!(proto.is_some(), status == "minecraft:features");
         assert_eq!(full.is_some(), old_full.is_some(), "{status}");
         assert_eq!(proto.is_some(), old_proto.is_some(), "{status}");
         if let (Some(actual), Some(expected)) = (full, old_full) {
