@@ -117,6 +117,9 @@ public class ArmorizonActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // NativeActivity loads the library through dlopen; register it with the VM too so
+        // Java native method lookup can resolve the callbacks below.
+        System.loadLibrary("armorizon");
         nativeReady = true;
         if (Build.VERSION.SDK_INT >= 29) {
             PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
