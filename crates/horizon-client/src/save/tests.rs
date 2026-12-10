@@ -1218,6 +1218,37 @@ fn single_record_decode_matches_full_then_proto() {
             assert_eq!(actual.block_entities, expected.block_entities);
         }
     }
+    let save = SaveDir::with_optional_backend(root.path().to_path_buf(), shape, None);
+    let tag = horizon_core::nbt::parse_snbt(&format!(
+        r#"{{DataVersion:{},xPos:2,zPos:-3,yPos:-4,Status:"minecraft:full",sections:[]}}"#,
+        DATA_VERSION
+    ))
+    .unwrap()
+    .0;
+    let record = Record::Tag(Arc::new(NamedTag {
+        name: "".into(),
+        tag,
+    }));
+    write_region_records(
+        root.path(),
+        &save.regions,
+        "region",
+        None,
+        &[((2, -3), &record)],
+    )
+    .unwrap();
+    let before = load_stage_stats::snapshot();
+    assert!(matches!(
+        save.load_saved(2, -3, &registry, &biomes),
+        Ok(Some(SavedChunk::Full(_)))
+    ));
+    let after = load_stage_stats::snapshot();
+    assert!(after.lock_wait.count > before.lock_wait.count);
+    assert!(after.read.count > before.read.count);
+    assert!(after.decompress.count > before.decompress.count);
+    assert!(after.nbt.count > before.nbt.count);
+    assert!(after.upgrade.count > before.upgrade.count);
+    assert!(after.build.count > before.build.count);
 }
 
 #[test]

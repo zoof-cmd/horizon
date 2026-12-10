@@ -188,6 +188,10 @@ name = "chunk_load_bench"
 path = "../horizon-client/examples/chunk_load_bench.rs"
 
 [[example]]
+name = "saved_chunk_load_bench"
+path = "../horizon-client/examples/saved_chunk_load_bench.rs"
+
+[[example]]
 name = "gen_light_bench"
 path = "../horizon-client/examples/gen_light_bench.rs"
 
