@@ -4,7 +4,7 @@
 # Mirrors packaging/android/Build-Apk.ps1, which stays the Windows path. Requires:
 #   ANDROID_HOME     Android SDK with platforms/android-36 and build-tools/36.0.0
 #   ANDROID_NDK_HOME NDK 28.2.13676358 (or $ANDROID_HOME/ndk/28.2.13676358)
-#   cargo, cargo-ndk, rustup target add aarch64-linux-android wasm32-unknown-unknown
+#   cargo, cargo-ndk, rustup component add rust-src, rustup target add wasm32-unknown-unknown
 #   java/javac (JDK 17+), python3, zip tools are not needed (python3 writes the archive)
 #
 # Usage:
@@ -170,7 +170,23 @@ PY
         warn 'precompiled exporters skipped.'
     fi
 
-    cargo ndk -t arm64-v8a -P 26 build --locked -p meridian-android --profile "$profile" --target-dir "$cargo_output"
+    # Scoped to the Android game, not host tools or wasm. Cargo fingerprints flags.
+    # Avoid silently discarding caller-supplied rustflags.
+    [[ -z ${RUSTFLAGS:-} && -z ${CARGO_ENCODED_RUSTFLAGS:-} ]] \
+        || die 'unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS for the Android emutls build.'
+    [[ -f $(rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.toml ]] \
+        || die 'install rust-src for the active toolchain (rustup component add rust-src).'
+    shopt -s nullglob
+    builtins=("$toolchain"/lib/clang/*/lib/linux/libclang_rt.builtins-aarch64-android.a)
+    shopt -u nullglob
+    ((${#builtins[@]} == 1)) \
+        || die "expected exactly one Android aarch64 clang builtins archive under $toolchain/lib/clang; found ${#builtins[@]}."
+    # Unit separator preserves an SDK path containing spaces.
+    flags=$(printf '%s\x1f' '-Zthreads=8' '-Zhas-thread-local=yes' '-Ztls-model=emulated' '-C' "link-arg=${builtins[0]}")
+    flags=${flags%$'\x1f'}
+    RUSTC_BOOTSTRAP=1 CARGO_ENCODED_RUSTFLAGS="$flags" \
+        cargo ndk -t arm64-v8a -P 26 build -Zbuild-std=std,panic_abort \
+            --locked -p meridian-android --profile "$profile" --target-dir "$cargo_output"
     library_path=$cargo_output/aarch64-linux-android/$profile/libarmorizon.so
 fi
 
