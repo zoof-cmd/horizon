@@ -3089,6 +3089,7 @@ pub struct SaveDir {
     pub root: PathBuf,
     /// This dimension's region-file replacement, when selected by the factory.
     backend: Option<Arc<dyn Backend>>,
+    region_backups: Mutex<HashSet<PathBuf>>,
     regions: Arc<RegionCache>,
     entity_regions: Arc<RegionCache>,
     poi_regions: Arc<RegionCache>,
@@ -3275,6 +3276,7 @@ impl SaveDir {
         Self {
             backend,
             root,
+            region_backups: Default::default(),
             regions: Default::default(),
             entity_regions: Default::default(),
             poi_regions: Default::default(),
@@ -3486,6 +3488,100 @@ impl SaveDir {
     fn region_path(&self, folder: &str, rx: i32, rz: i32) -> PathBuf {
         region_path(&self.root, folder, rx, rz)
     }
+    /// Copy each affected region at most once per save session.
+    pub fn backup_region_for(&self, x: i32, z: i32) {
+        if self.backend.is_some() {
+            log::error!("Horizon: cannot back up custom chunk backend for {x} {z}");
+        }
+        let mut backups = match self.region_backups.lock() {
+            Ok(backups) => backups,
+            Err(e) => {
+                log::error!("Horizon: cannot lock region backup list: {e}");
+                return;
+            }
+        };
+        for (folder, cache) in [
+            ("region", &self.regions),
+            ("entities", &self.entity_regions),
+            ("poi", &self.poi_regions),
+        ] {
+            for path in [
+                self.region_path(folder, x >> 5, z >> 5),
+                self.root.join(folder).join(format!("c.{x}.{z}.mcc")),
+            ] {
+                if backups.contains(&path) {
+                    continue;
+                }
+                let result = (|| -> std::io::Result<bool> {
+                    let region = cached_region(
+                        cache,
+                        (x >> 5, z >> 5),
+                        &self.region_path(folder, x >> 5, z >> 5),
+                        false,
+                    )
+                    .ok()
+                    .flatten();
+                    let _guard = match &region {
+                        Some(region) => Some(region.lock().map_err(|_| {
+                            std::io::Error::other("region file poisoned during backup")
+                        })?),
+                        None => None,
+                    };
+                    let mut source = match fs::File::open(&path) {
+                        Ok(file) => file,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                        Err(e) => return Err(e),
+                    };
+                    let dimensions = self
+                        .root
+                        .ancestors()
+                        .find(|p| p.file_name().is_some_and(|n| n == "dimensions"));
+                    let world = dimensions.and_then(Path::parent).unwrap_or(&self.root);
+                    let dir = world.join("region-backup");
+                    fs::create_dir_all(&dir)?;
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                    let extension = path.extension().unwrap_or_default().to_string_lossy();
+                    use std::hash::{Hash, Hasher};
+                    let mut dimension = std::collections::hash_map::DefaultHasher::new();
+                    self.root
+                        .strip_prefix(world)
+                        .unwrap_or(&self.root)
+                        .hash(&mut dimension);
+                    let dimension = dimension.finish();
+                    for sequence in 0u32.. {
+                        let dest = dir.join(format!(
+                            "{dimension:x}.{folder}.{name}.{stamp}.{sequence}.{extension}"
+                        ));
+                        match fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(dest)
+                        {
+                            Ok(mut output) => {
+                                std::io::copy(&mut source, &mut output)?;
+                                output.sync_all()?;
+                                return Ok(true);
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    unreachable!()
+                })();
+                match result {
+                    Ok(true) => {
+                        backups.insert(path);
+                    }
+                    Ok(false) => {}
+                    Err(e) => log::error!("Horizon: failed to back up {}: {e}", path.display()),
+                }
+            }
+        }
+    }
     /// The chunks of a region file that an older version generated, as
     /// `IOWorker.createOldDataForRegion` finds them (bit `x + z * 32`): saved
     /// before DataVersion 4997, or with `blending_data`.
@@ -3642,7 +3738,7 @@ impl SaveDir {
     }
     /// `load`, telling a chunk that isn't saved as a full chunk (`Ok(None)`) from a read that
     /// failed (`Err`): a later read may succeed.
-    fn try_load(
+    pub(crate) fn try_load(
         &self,
         x: i32,
         z: i32,
@@ -6177,28 +6273,68 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         chunk.entities.extend(self.save.load_entities(x, z));
         Some(chunk)
     }
-    fn load_or_proto(
+    fn try_load(
+        &self,
+        x: i32,
+        z: i32,
+    ) -> std::result::Result<Option<Chunk>, crate::streaming::LoadError> {
+        self.save
+            .tables
+            .get_or_init(|| Arc::new(SaveTables::new(&self.registry)));
+        let Some(mut chunk) = self
+            .save
+            .try_load(x, z, self.registry.registry, &self.biomes)
+            .map_err(|()| crate::streaming::LoadError)?
+        else {
+            return Ok(None);
+        };
+        for section in &mut chunk.sections {
+            Arc::make_mut(section).compact();
+        }
+        chunk.entities.extend(self.save.load_entities(x, z));
+        Ok(Some(chunk))
+    }
+    fn try_load_or_proto(
         &self,
         worker: &mut G::Worker,
         x: i32,
         z: i32,
-    ) -> std::result::Result<Chunk, crate::streaming::Proto> {
+    ) -> std::result::Result<
+        std::result::Result<Chunk, crate::streaming::Proto>,
+        crate::streaming::LoadError,
+    > {
         // Backends can implement load_chunk and read_tag differently, so retain
         // their existing two-operation contract.
         if self.save.backend.is_some() {
-            return match self.load(x, z) {
-                Some(chunk) => Ok(chunk),
-                None => Err(self.proto(worker, x, z)),
-            };
+            if let Some(chunk) = self.try_load(x, z)? {
+                return Ok(Ok(chunk));
+            }
+            let root = self
+                .save
+                .try_read_record("region", x, z)
+                .map_err(|()| crate::streaming::LoadError)?;
+            let saved = root.as_ref().and_then(|root| {
+                decode_proto(
+                    root,
+                    self.registry.registry,
+                    &self.biomes,
+                    self.save.tables.get().map(|tables| &**tables),
+                    self.save.shape.column(),
+                )
+            });
+            let mut proto = self.inner.proto(worker, x, z);
+            if let Some(saved) = saved {
+                self.inner.restore_proto(&mut proto, saved);
+            }
+            return Ok(Err(proto));
         }
         self.save
             .tables
             .get_or_init(|| Arc::new(SaveTables::new(&self.registry)));
-        let root = match self.save.try_read_record("region", x, z) {
-            Ok(root) => root,
-            // Preserve the existing fallback on read failures.
-            Err(()) => return Err(self.proto(worker, x, z)),
-        };
+        let root = self
+            .save
+            .try_read_record("region", x, z)
+            .map_err(|()| crate::streaming::LoadError)?;
         let (chunk, saved) = root.as_ref().map_or((None, None), |root| {
             decode_saved_chunk(
                 root,
@@ -6213,13 +6349,17 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
                 Arc::make_mut(section).compact();
             }
             chunk.entities.extend(self.save.load_entities(x, z));
-            return Ok(chunk);
+            return Ok(Ok(chunk));
         }
         let mut proto = self.inner.proto(worker, x, z);
         if let Some(saved) = saved {
             self.inner.restore_proto(&mut proto, saved);
         }
-        Err(proto)
+        Ok(Err(proto))
+    }
+    fn recover_proto(&self, worker: &mut G::Worker, x: i32, z: i32) -> crate::streaming::Proto {
+        self.save.backup_region_for(x, z);
+        self.inner.proto(worker, x, z)
     }
     fn lod_surface(&self, worker: &mut G::Worker, x: i32, z: i32) -> Option<crate::lod::Surface> {
         // Resident/visited summaries override this procedural fallback in the LOD cache.

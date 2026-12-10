@@ -1,6 +1,29 @@
 use crate::mobs::spawner::SpawnDataExt;
 
 #[test]
+fn backup_region_copies_each_file_only_once() {
+    let root = tempfile::tempdir().unwrap();
+    let region = root.path().join("region");
+    std::fs::create_dir(&region).unwrap();
+    let path = region.join("r.0.0.mca");
+    std::fs::write(&path, b"original").unwrap();
+    std::fs::write(region.join("c.0.0.mcc"), b"external").unwrap();
+    let save =
+        SaveDir::with_optional_backend(root.path().to_path_buf(), LevelShape::OVERWORLD, None);
+    save.backup_region_for(0, 0);
+    std::fs::write(&path, b"changed").unwrap();
+    save.backup_region_for(1, 1);
+    let files: Vec<_> = std::fs::read_dir(root.path().join("region-backup"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 2);
+    let copied: Vec<_> = files.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    assert!(copied.contains(&b"original".to_vec()));
+    assert!(copied.contains(&b"external".to_vec()));
+}
+
+#[test]
 fn region_open_error_is_not_cached_as_absent() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("r.0.0.mca");
