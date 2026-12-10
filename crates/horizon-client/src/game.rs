@@ -8740,6 +8740,10 @@ impl Game<'_> {
         Ok(rendered)
     }
     fn render_frame(&mut self) -> Result<bool> {
+        if horizon_system::resources::take_pressure() != 0 {
+            self.audio.trim_reproducible_cache();
+            horizon_system::resources::release_free_memory();
+        }
         self.render_with(|renderer, frame| {
             horizon_client::spans::time("renderer", || renderer.render(frame))
         })

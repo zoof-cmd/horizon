@@ -21,7 +21,22 @@ use std::{collections::VecDeque, sync::Arc};
 const END_ISLAND_CELL: i32 = 8;
 /// `EndIslandFeature` starts at radius 4..=6.
 const MAX_RADIUS: i32 = 6;
-const CACHE: usize = 4096;
+const CACHE_BYTES: usize = 2 << 20;
+
+fn cache_budget() -> usize {
+    static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        horizon_system::resources::cache_budget(
+            horizon_system::ram_bytes(),
+            horizon_system::resources::memory_class_mib(),
+            CACHE_BYTES,
+        )
+    })
+}
+
+fn entry_bytes(islands: &[Island]) -> usize {
+    64 + std::mem::size_of_val(islands)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Island {
@@ -39,6 +54,8 @@ pub(super) struct EndIslands {
     end_stone: Option<BlockStateId>,
     cache: FxHashMap<(i32, i32), Arc<[Island]>>,
     order: VecDeque<(i32, i32)>,
+    bytes: usize,
+    trim_generation: u64,
 }
 impl EndIslands {
     pub(super) fn new(generator: Arc<VanillaTerrain>) -> Self {
@@ -52,6 +69,8 @@ impl EndIslands {
             end_stone,
             cache: FxHashMap::default(),
             order: VecDeque::new(),
+            bytes: 0,
+            trim_generation: horizon_system::resources::trim_generation(),
         }
     }
     /// Independent sampling state: the generator is shared, the cache is not.
@@ -61,6 +80,8 @@ impl EndIslands {
             end_stone: self.end_stone,
             cache: FxHashMap::default(),
             order: VecDeque::new(),
+            bytes: 0,
+            trim_generation: horizon_system::resources::trim_generation(),
         }
     }
     /// Paint the small islands of the chunks around a direct-sampled void cell.
@@ -119,6 +140,16 @@ impl EndIslands {
         });
     }
     fn layout(&mut self, cx: i32, cz: i32) -> Arc<[Island]> {
+        let generation = horizon_system::resources::trim_generation();
+        if self.trim_generation != generation {
+            self.trim_generation = generation;
+            self.cache.clear();
+            self.cache.shrink_to_fit();
+            self.order.clear();
+            self.order.shrink_to_fit();
+            self.bytes = 0;
+            horizon_system::resources::release_free_memory();
+        }
         let key = (cx, cz);
         if let Some(islands) = self.cache.get(&key) {
             return islands.clone();
@@ -149,9 +180,14 @@ impl EndIslands {
             .collect();
         self.cache.insert(key, islands.clone());
         self.order.push_back(key);
-        while self.cache.len() > CACHE {
+        self.bytes += entry_bytes(&islands);
+        while self.bytes > cache_budget() {
             if let Some(old) = self.order.pop_front() {
-                self.cache.remove(&old);
+                if let Some(islands) = self.cache.remove(&old) {
+                    self.bytes -= entry_bytes(&islands);
+                }
+            } else {
+                break;
             }
         }
         islands

@@ -546,14 +546,12 @@ fn sound_cache_budget(total_ram: Option<u64>) -> usize {
 fn device_sound_cache_budget() -> usize {
     static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *BUDGET.get_or_init(|| {
-        #[cfg(target_os = "android")]
-        let ram = std::fs::read_to_string("/proc/meminfo")
-            .ok()
-            .and_then(|text| crate::phone_defaults::mem_total_mib(&text))
-            .map(|mib| mib * 1024 * 1024);
-        #[cfg(not(target_os = "android"))]
         let ram = horizon_system::ram_bytes();
-        sound_cache_budget(ram)
+        sound_cache_budget(ram).min(horizon_system::resources::cache_budget(
+            None,
+            horizon_system::resources::memory_class_mib(),
+            MAX_CACHE_BYTES,
+        ))
     })
 }
 impl SoundCache {
@@ -589,7 +587,7 @@ impl SoundCache {
     fn size(samples: &Samples) -> usize {
         samples
             .as_ref()
-            .map_or(0, |(s, _, _)| s.len() * std::mem::size_of::<f32>())
+            .map_or(0, |(s, _, _)| s.capacity() * std::mem::size_of::<f32>())
     }
 }
 /// A static sound to decode for a channel waiting on it.
@@ -647,6 +645,14 @@ pub struct CapturedSound {
 }
 
 impl Audio {
+    /// Drop only the decoded cache's references; active channels retain their samples.
+    pub fn trim_reproducible_cache(&mut self) {
+        if let Ok(mut cache) = self.backend.cache.lock() {
+            cache.entries.clear();
+            cache.entries.shrink_to_fit();
+            cache.bytes = 0;
+        }
+    }
     /// Plays a mod's audio (`Host::push_voice`): mono samples, -1 to 1, at `rate`, behind what
     /// `source` of `mod_id` already has waiting; `at` places them for distance and direction.
     pub fn push_voice(
