@@ -7,7 +7,7 @@ use horizon_client::fast_hash::FxHashMap;
 use horizon_client::join_seq::ListStamp;
 use horizon_core::geometry::Aabb;
 
-use super::{Entity as _, EntityHandle, with_entity};
+use super::EntityHandle;
 use crate::game::Game;
 
 type Section = (i32, i32, i32);
@@ -68,43 +68,68 @@ impl Grid {
 }
 
 #[derive(Default)]
-pub(in crate::game) struct EntityQueryIndex {
-    stamps: Vec<ListStamp>,
+struct Bucket {
     grid: Grid,
     handles: Vec<EntityHandle>,
-    valid: bool,
+}
+
+#[derive(Default)]
+pub(in crate::game) struct EntityQueryIndex {
+    stamps: Vec<ListStamp>,
+    buckets: Vec<Option<Bucket>>,
 }
 
 impl EntityQueryIndex {
+    fn observe_stamps(&mut self, stamps: Vec<ListStamp>) -> bool {
+        if self.stamps == stamps {
+            return false;
+        }
+        self.buckets.resize_with(stamps.len(), || None);
+        for (i, stamp) in stamps.iter().enumerate() {
+            if self.stamps.get(i) != Some(stamp) {
+                self.buckets[i] = None;
+            }
+        }
+        self.stamps = stamps;
+        true
+    }
+
+    pub(super) fn needs_rebuild(&self, index: usize) -> bool {
+        self.buckets[index].is_none()
+    }
+
+    pub(super) fn rebuild_list(
+        &mut self,
+        index: usize,
+        entries: impl Iterator<Item = (EntityHandle, Aabb)>,
+    ) -> Option<()> {
+        let mut bucket = Bucket::default();
+        for (handle, bounds) in entries {
+            bucket.grid.insert(bounds, bucket.handles.len())?;
+            bucket.handles.push(handle);
+        }
+        self.buckets[index] = Some(bucket);
+        Some(())
+    }
+
     /// None means the caller must use the complete scan.
     pub(in crate::game) fn candidates(
         &mut self,
         game: &Game<'_>,
         bounds: Aabb,
     ) -> Option<Vec<EntityHandle>> {
-        let stamps = game.entity_list_stamps();
-        if self.stamps != stamps {
-            self.valid = false;
-            self.stamps = stamps;
+        if self.observe_stamps(game.entity_list_stamps()) {
             return None;
         }
-        if !self.valid {
-            self.grid = Grid::default();
-            self.handles.clear();
-            for handle in game.entity_handles() {
-                let b = with_entity!(game, handle, entity => entity.bounds());
-                self.grid.insert(b, self.handles.len())?;
-                self.handles.push(handle);
+        game.rebuild_entity_query_lists(self)?;
+        let mut result = Vec::new();
+        for bucket in &self.buckets {
+            let bucket = bucket.as_ref()?;
+            for i in bucket.grid.candidates(bounds)? {
+                result.push(bucket.handles[i]);
             }
-            self.valid = true;
         }
-        Some(
-            self.grid
-                .candidates(bounds)?
-                .into_iter()
-                .map(|i| self.handles[i])
-                .collect(),
-        )
+        Some(result)
     }
 }
 
@@ -178,5 +203,20 @@ mod tests {
     fn extreme_queries_fall_back() {
         assert!(sections(bbox(0.0, 0.0, 0.0, 1_000_000.0)).is_none());
         assert!(sections(bbox(f64::NAN, 0.0, 0.0, 1.0)).is_none());
+    }
+
+    #[test]
+    fn only_changed_list_is_invalidated() {
+        let a = horizon_client::join_seq::JoinList::<u32>::default();
+        let b = horizon_client::join_seq::JoinList::<u32>::default();
+        let other = horizon_client::join_seq::JoinList::<u32>::default();
+        let mut index = EntityQueryIndex::default();
+        assert!(index.observe_stamps(vec![a.stamp(), b.stamp()]));
+        index.buckets[0] = Some(Bucket::default());
+        index.buckets[1] = Some(Bucket::default());
+        assert!(!index.observe_stamps(vec![a.stamp(), b.stamp()]));
+        assert!(index.observe_stamps(vec![a.stamp(), other.stamp()]));
+        assert!(!index.needs_rebuild(0));
+        assert!(index.needs_rebuild(1));
     }
 }

@@ -1197,6 +1197,24 @@ macro_rules! define_entity_handles {
             pub(super) fn entity_list_stamps(&self) -> Vec<horizon_client::join_seq::ListStamp> {
                 vec![$(self$(.$list)+.stamp()),*]
             }
+
+            /// Rebuild only lists whose write generation changed.
+            pub(super) fn rebuild_entity_query_lists(
+                &self,
+                index: &mut spatial::EntityQueryIndex,
+            ) -> Option<()> {
+                let mut list_index = 0;
+                $(
+                    if index.needs_rebuild(list_index) {
+                        index.rebuild_list(list_index, self$(.$list)+.iter().enumerate().map(
+                            |(i, entity)| (EntityHandle::$kind(i), entity.bounds()),
+                        ))?;
+                    }
+                    list_index += 1;
+                )*
+                let _ = list_index;
+                Some(())
+            }
             /// Moves every list out; give it back with `restore_entities`.
             pub(super) fn take_entities(&mut self) -> TakenEntities {
                 TakenEntities {
