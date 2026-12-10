@@ -1,0 +1,3 @@
+cargo fmt --all -- --check 2>&1 | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo test --profile fast --locked -p horizon-protocol --lib -- chunk_batch 2>&1 | grep -E "^test .*FAILED|panicked|test result|^error" | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo clippy --profile fast --locked -p horizon-protocol -p horizon-client -p horizon-bots --all-targets 2>&1 | grep -E "^(warning|error)|^\s+-->" | head -40; test ${PIPESTATUS[0]} -eq 0
