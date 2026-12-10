@@ -28,6 +28,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Process;
+import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -59,6 +60,37 @@ import java.util.concurrent.Executors;
  * (packaging/android/java) at 5432370d5736.
  */
 public class ArmorizonActivity extends NativeActivity {
+    private boolean nativeReady;
+    private PowerManager.OnThermalStatusChangedListener thermalListener;
+    private native void nativeMemoryPressure(int level);
+    private native void nativeThermalStatus(int status);
+
+    public int memoryClassMiB() {
+        ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        return manager == null ? 0 : manager.getMemoryClass();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (nativeReady) nativeMemoryPressure(level);
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        if (nativeReady) nativeMemoryPressure(80);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 29 && thermalListener != null) {
+            PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
+            if (power != null) power.removeThermalStatusListener(thermalListener);
+        }
+        nativeReady = false;
+        super.onDestroy();
+    }
     /** The game holds the mouse (capturePointer); on the UI thread only. */
     private boolean pointerWanted;
 
@@ -85,6 +117,15 @@ public class ArmorizonActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        nativeReady = true;
+        if (Build.VERSION.SDK_INT >= 29) {
+            PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
+            if (power != null) {
+                nativeThermalStatus(power.getCurrentThermalStatus());
+                thermalListener = status -> nativeThermalStatus(status);
+                power.addThermalStatusListener(thermalListener);
+            }
+        }
         if (savedInstanceState != null) {
             pendingImportDest = savedInstanceState.getString(STATE_IMPORT_DEST);
             pendingImportMaxBytes = savedInstanceState.getLong(STATE_IMPORT_MAX_BYTES, 0L);

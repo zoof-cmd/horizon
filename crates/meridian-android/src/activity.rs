@@ -5,6 +5,29 @@
 //! at 5432370d5736.
 use jni::objects::{JObject, JString, JValue};
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_zoofcmd_armorizon_ArmorizonActivity_nativeMemoryPressure(
+    _env: jni::JNIEnv,
+    _activity: JObject,
+    level: i32,
+) {
+    horizon_system::resources::notify_pressure(level.max(1) as u32);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_zoofcmd_armorizon_ArmorizonActivity_nativeThermalStatus(
+    _env: jni::JNIEnv,
+    _activity: JObject,
+    status: i32,
+) {
+    horizon_system::resources::set_thermal_status(status.max(0) as u32);
+}
+
+pub(crate) fn memory_class_mib() -> u32 {
+    with_activity(|env, activity| env.call_method(activity, "memoryClassMiB", "()I", &[])?.i())
+        .map_or(0, |value| value.max(0) as u32)
+}
+
 /// Runs `f` with the activity on the calling thread, which stays attached to the VM. None before
 /// the game starts, or when the call threw (the exception is logged and cleared).
 fn with_activity<R>(

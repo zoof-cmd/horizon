@@ -4303,6 +4303,7 @@ dependencies = [
  "horizon-guest-stack",
  "horizon-mod-wasm",
  "horizon-protocol",
+ "horizon-system",
  "jni 0.21.1",
  "winit",
  "zip",
