@@ -333,12 +333,15 @@ impl Game<'_> {
     /// The entity lists' entities whose boxes meet `bounds`, in list order.
     fn listed_entities_in(&self, bounds: Aabb) -> Vec<u32> {
         let mut ids = Vec::new();
+        let mut candidates = 0;
         for_each_entity!(entity_lists_of!(self), entity => {
+            candidates += 1;
             // The join flush assigns zero IDs later; a handle could alias another entity.
             if entity.id() != 0 && !entity.is_removed() && bounds.intersects(entity.bounds()) {
                 ids.push(entity.id());
             }
         });
+        horizon_client::server_perf::world::record_entity_query(candidates, ids.len() as u64);
         ids
     }
     /// `ClientLevel.getEntities` for `level_entities_in`: the entities the server

@@ -3,6 +3,46 @@ use horizon_perf_format::Interner;
 use horizon_perf_format::v1::{
     DimensionCounts, EntityCost, Side, TypeCount, WorkerKind, Workers, WorldSnapshot,
 };
+use std::sync::OnceLock;
+
+/// Process-wide baseline for the listed-entity AABB scan. These totals are exposed through
+/// the existing capture counter registry; candidates include removed and unassigned entities.
+pub fn record_entity_query(candidates: u64, matches: u64) {
+    static COUNTERS: OnceLock<[horizon_perf_format::Counter; 3]> = OnceLock::new();
+    let counters =
+        COUNTERS.get_or_init(|| entity_query_counters(horizon_perf_format::counter_registry()));
+    add_entity_query(counters, candidates, matches);
+}
+
+fn entity_query_counters(
+    registry: &horizon_perf_format::Registry,
+) -> [horizon_perf_format::Counter; 3] {
+    [
+        registry.counter("entity_query.listed.calls", &[]),
+        registry.counter("entity_query.listed.candidates", &[]),
+        registry.counter("entity_query.listed.matches", &[]),
+    ]
+}
+
+fn add_entity_query(counters: &[horizon_perf_format::Counter; 3], candidates: u64, matches: u64) {
+    counters[0].add(1);
+    counters[1].add(candidates);
+    counters[2].add(matches);
+}
+
+#[cfg(test)]
+mod entity_query_tests {
+    use super::*;
+
+    #[test]
+    fn query_counters_sum_calls_candidates_and_matches() {
+        let registry = horizon_perf_format::Registry::new();
+        let counters = entity_query_counters(&registry);
+        add_entity_query(&counters, 15, 2);
+        add_entity_query(&counters, 7, 0);
+        assert_eq!(counters.each_ref().map(|c| c.get()), [2, 22, 2]);
+    }
+}
 
 /// Rows costed in a snapshot, costliest first: one per entity type in each level, so this covers
 /// every vanilla type (about 130) in the three built-in levels with room for more levels. A cap
