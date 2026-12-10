@@ -525,7 +525,7 @@ const SAME_SOUND: std::time::Duration = std::time::Duration::from_millis(150);
 /// Decoded interleaved samples, their rate and channel count (`None`: the file did not load).
 type Samples = Option<(Arc<Vec<f32>>, u32, u16)>;
 /// Decoded static sounds (`SoundBufferLibrary`'s buffers), dropped least
-/// recently used first past `CACHE_BYTES`: kept forever, every sound heard in
+/// recently used first past its byte budget: kept forever, every sound heard in
 /// a session stayed (up to 1.4 GiB of samples, villages playing hundreds).
 #[derive(Default)]
 struct SoundCache {
@@ -533,7 +533,29 @@ struct SoundCache {
     bytes: usize,
     clock: u64,
 }
-const CACHE_BYTES: usize = 64 << 20;
+const MAX_CACHE_BYTES: usize = 64 << 20;
+
+/// Bound decoded samples to 1/64 of installed RAM, preserving the previous limit on larger
+/// machines. An unknown RAM size retains the old limit rather than assuming a tiny device.
+fn sound_cache_budget(total_ram: Option<u64>) -> usize {
+    total_ram.map_or(MAX_CACHE_BYTES, |bytes| {
+        (bytes / 64).clamp(8 << 20, MAX_CACHE_BYTES as u64) as usize
+    })
+}
+
+fn device_sound_cache_budget() -> usize {
+    static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        #[cfg(target_os = "android")]
+        let ram = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|text| crate::phone_defaults::mem_total_mib(&text))
+            .map(|mib| mib * 1024 * 1024);
+        #[cfg(not(target_os = "android"))]
+        let ram = horizon_system::ram_bytes();
+        sound_cache_budget(ram)
+    })
+}
 impl SoundCache {
     fn get(&mut self, key: &str) -> Option<Samples> {
         self.clock += 1;
@@ -542,12 +564,15 @@ impl SoundCache {
         Some(entry.0.clone())
     }
     fn insert(&mut self, key: String, samples: Samples) {
+        self.insert_with_budget(key, samples, device_sound_cache_budget());
+    }
+    fn insert_with_budget(&mut self, key: String, samples: Samples, budget: usize) {
         self.clock += 1;
         self.bytes += Self::size(&samples);
         if let Some((old, _)) = self.entries.insert(key, (samples, self.clock)) {
             self.bytes -= Self::size(&old);
         }
-        while self.bytes > CACHE_BYTES && self.entries.len() > 1 {
+        while self.bytes > budget {
             let Some(oldest) = self
                 .entries
                 .iter()

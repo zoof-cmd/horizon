@@ -1,5 +1,27 @@
 use super::*;
 
+#[test]
+fn sound_cache_budget_scales_and_preserves_desktop_limit() {
+    assert_eq!(sound_cache_budget(Some(512 << 20)), 8 << 20);
+    assert_eq!(sound_cache_budget(Some(2 << 30)), 32 << 20);
+    assert_eq!(sound_cache_budget(Some(16 << 30)), 64 << 20);
+    assert_eq!(sound_cache_budget(None), 64 << 20);
+}
+
+#[test]
+fn sound_cache_evicts_oldest_and_oversized_samples_without_stopping_playback() {
+    let mut cache = SoundCache::default();
+    let samples = Arc::new(vec![0.0; 4]);
+    cache.insert_with_budget("a".into(), Some((samples.clone(), 44_100, 1)), 16);
+    cache.insert_with_budget("b".into(), Some((samples.clone(), 44_100, 1)), 16);
+    assert!(cache.get("a").is_none());
+    assert!(cache.get("b").is_some());
+    cache.insert_with_budget("large".into(), Some((samples.clone(), 44_100, 1)), 8);
+    assert!(cache.entries.is_empty());
+    assert_eq!(cache.bytes, 0);
+    assert_eq!(samples.len(), 4);
+}
+
 /// A run of backend errors close together is a dead stream; one or two, or errors far apart,
 /// are hiccups.
 #[test]
