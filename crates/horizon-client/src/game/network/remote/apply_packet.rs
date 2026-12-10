@@ -254,10 +254,20 @@ impl Game<'_> {
             C::ForgetLevelChunk(p) => {
                 self.forget_remote_columns(&mut [(p.pos[0], p.pos[1])].into_iter().collect(), true);
             }
-            C::ChunkBatchFinished(_) => {
-                // ChunkBatchSizeCalculator's ceiling; meshing runs on workers.
+            C::ChunkBatchStart(_) => {
+                if let Some(remote) = &mut self.remote {
+                    remote.chunk_batch.start();
+                }
+            }
+            C::ChunkBatchFinished(batch) => {
+                let chunks_per_tick = if let Some(remote) = &mut self.remote {
+                    remote.chunk_batch.finished(batch.size);
+                    remote.chunk_batch.desired_chunks_per_tick()
+                } else {
+                    3.5
+                };
                 self.send(S::ChunkBatchReceived(play::ChunkBatchReceived {
-                    chunks_per_tick: 64.0,
+                    chunks_per_tick,
                 }));
             }
             C::BlockUpdate(p) => self.server_block(p.pos, p.state),

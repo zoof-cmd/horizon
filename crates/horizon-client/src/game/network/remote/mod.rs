@@ -484,6 +484,7 @@ enum OwnProfile {
 }
 
 pub(super) struct Remote {
+    pub(super) chunk_batch: horizon_protocol::chunk_batch::BatchSize,
     pub(super) professions: Arc<horizon_client::mobs::villager::ResolvedProfessions>,
     pub session: Session,
     /// A network session, not the integrated server's memory connection or a replay.
