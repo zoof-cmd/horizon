@@ -1,0 +1,4 @@
+cargo fmt --all -- --check 2>&1 | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo test --profile fast --locked -p horizon-shader-api --test it -- compute 2>&1 | grep -E "^test .*FAILED|panicked|test result|^error" | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo test --profile fast --locked -p horizon-client-render --lib -- scaled_pixels_dispatches_match_the_shader_bounds 2>&1 | grep -E "^test |panicked|test result|^error" | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo clippy --profile fast --locked -p horizon-shader-api --all-targets -- -D warnings 2>&1 | grep -E "^(warning|error)|^\s+-->" | head -40; test ${PIPESTATUS[0]} -eq 0
