@@ -221,6 +221,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cache_estimate_counts_island_payload() {
+        let island = Island {
+            x: 0,
+            y: 0,
+            z: 0,
+            radius: 4,
+            shrink: 1,
+        };
+        assert_eq!(
+            entry_bytes(&[island]) - entry_bytes(&[]),
+            std::mem::size_of::<Island>()
+        );
+    }
+
+    #[test]
     fn island_columns_are_cones_with_a_flat_top() {
         let island = Island {
             x: 0,

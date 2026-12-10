@@ -809,6 +809,14 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn cache_estimate_counts_spilled_column_storage() {
+        let mut columns: [Column; 256] = std::array::from_fn(|_| Column::default());
+        let inline = columns_bytes(&columns);
+        columns[0].spans.reserve(20);
+        assert!(columns_bytes(&columns) > inline);
+    }
+
     /// The far decoration threads build what the latest request asks for:
     /// the columns an earlier one asked for, left behind since, are not built.
     #[test]
