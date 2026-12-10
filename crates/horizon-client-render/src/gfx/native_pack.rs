@@ -8,6 +8,80 @@ use glam::Mat4;
 use horizon_shader_api::check::CheckedStage;
 use horizon_shader_api::{Jitter, Report, StageKind};
 
+/// Refuse unsupported required features before making any of the pack's pipelines.
+pub(super) fn required_capabilities(
+    manifest: &horizon_shader_api::Manifest,
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+) -> Result<(), String> {
+    let info = adapter.get_info();
+    let compute = adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+        && device.limits().max_compute_invocations_per_workgroup > 0;
+    let ray_query = device
+        .features()
+        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+    check_requirements(
+        &manifest.requires,
+        info.backend,
+        compute,
+        ray_query,
+    )
+}
+
+fn check_requirements(
+    requirements: &[horizon_shader_api::manifest::Requirement],
+    backend: wgpu::Backend,
+    compute: bool,
+    ray_query: bool,
+) -> Result<(), String> {
+    use horizon_shader_api::manifest::Requirement;
+    for &requirement in requirements {
+        let supported = match requirement {
+            Requirement::Compute => compute,
+            // Naga's GLSL backend currently rejects textureLoad on depth textures.
+            Requirement::DepthLoad => backend != wgpu::Backend::Gl,
+            // These resources are not implemented yet: fail closed.
+            Requirement::Hiz | Requirement::History => false,
+            Requirement::RayQuery => ray_query,
+        };
+        if !supported {
+            return Err(format!(
+                "shader pack requires {:?}, unavailable on {backend:?}",
+                requirement.name()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod requirement_tests {
+    use super::check_requirements;
+    use horizon_shader_api::manifest::Requirement;
+
+    #[test]
+    fn required_capabilities_fail_closed_and_name_backend() {
+        use Requirement::*;
+        assert!(check_requirements(&[], wgpu::Backend::Gl, false, false).is_ok());
+        assert!(check_requirements(&[Compute], wgpu::Backend::Vulkan, true, false).is_ok());
+        for (requirement, backend, compute, ray) in [
+            (Compute, wgpu::Backend::Gl, false, false),
+            (DepthLoad, wgpu::Backend::Gl, true, false),
+            (RayQuery, wgpu::Backend::Vulkan, true, false),
+            (Hiz, wgpu::Backend::Vulkan, true, true),
+            (History, wgpu::Backend::Vulkan, true, true),
+        ] {
+            let error = check_requirements(&[requirement], backend, compute, ray).unwrap_err();
+            assert!(error.contains(requirement.name()));
+            assert!(error.contains(&format!("{backend:?}")));
+        }
+        assert!(check_requirements(&[RayQuery], wgpu::Backend::Vulkan, true, true).is_ok());
+    }
+}
+
 /// Failure to build a `NativePack`: either cancelled because a newer build superseded it, or
 /// refused with the reason to show the player.
 #[derive(Debug)]

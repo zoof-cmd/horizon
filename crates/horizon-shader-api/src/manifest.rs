@@ -132,6 +132,8 @@ pub struct Manifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// Device capabilities the pack requires before its pipelines are created.
+    pub requires: Vec<Requirement>,
     pub description: String,
     pub authors: Vec<String>,
     pub license: Option<String>,
@@ -201,6 +203,29 @@ pub struct Manifest {
     pub post_opaque: bool,
     /// 0.2: kept resources and compute passes.
     pub kept: crate::kept::Kept,
+}
+
+/// An opt-in device or engine capability required by a pack.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Requirement {
+    Compute,
+    DepthLoad,
+    Hiz,
+    History,
+    RayQuery,
+}
+
+impl Requirement {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Compute => "compute",
+            Self::DepthLoad => "depth_load",
+            Self::Hiz => "hiz",
+            Self::History => "history",
+            Self::RayQuery => "ray_query",
+        }
+    }
 }
 
 /// `[ray_tracing]` (0.2): the pack's post passes, and its material, entity, compute and `[[before_world]]`
@@ -641,6 +666,8 @@ struct Raw {
     version: String,
     api: String,
     #[serde(default)]
+    requires: Vec<Requirement>,
+    #[serde(default)]
     description: String,
     #[serde(default)]
     authors: Vec<String>,
@@ -880,6 +907,11 @@ impl Manifest {
                 "needs shader API {}; this Horizon serves {API}",
                 raw.api
             )));
+        }
+        for (i, requirement) in raw.requires.iter().enumerate() {
+            if raw.requires[..i].contains(requirement) {
+                return Err(err(format!("duplicate requires entry {:?}", requirement.name())));
+            }
         }
         let blend = match raw.frame.as_ref().and_then(|f| f.blend.as_deref()) {
             None | Some("gamma") => Blend::Gamma,
@@ -1453,6 +1485,7 @@ impl Manifest {
             id: raw.id,
             name: raw.name,
             version: raw.version,
+            requires: raw.requires,
             description: raw.description,
             authors: raw.authors,
             license: raw.license,

@@ -18,6 +18,29 @@ fn refused(text: &str) -> String {
 }
 
 #[test]
+fn required_capabilities_are_closed_and_optional() {
+    use horizon_shader_api::manifest::Requirement;
+    let base = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n";
+    let stage = "[sky]\nfile = \"sky.wgsl\"\n";
+    assert!(Manifest::parse(&format!("{base}{stage}")).unwrap().requires.is_empty());
+    let all = format!(
+        "{base}requires = [\"compute\", \"depth_load\", \"hiz\", \"history\", \"ray_query\"]\n{stage}"
+    );
+    assert_eq!(
+        Manifest::parse(&all).unwrap().requires,
+        [
+            Requirement::Compute,
+            Requirement::DepthLoad,
+            Requirement::Hiz,
+            Requirement::History,
+            Requirement::RayQuery,
+        ]
+    );
+    assert!(refused(&format!("{base}requires = [\"unknown\"]\n")).contains("unknown"));
+    assert!(refused(&format!("{base}requires = [\"compute\", \"compute\"]\n")).contains("duplicate"));
+}
+
+#[test]
 fn reads_every_key_of_schema_1() {
     let m = Manifest::parse(&sample_text()).unwrap();
     assert_eq!(

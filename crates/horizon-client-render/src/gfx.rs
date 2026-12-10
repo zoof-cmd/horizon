@@ -8333,6 +8333,11 @@ impl Renderer {
                 if cancel.load(Ordering::Relaxed) {
                     return native_pack_async::WorkerOutcome::Cancelled;
                 }
+                if let Err(why) =
+                    native_pack::required_capabilities(&report.manifest, &adapter, &device)
+                {
+                    return native_pack_async::WorkerOutcome::Refused(vec![why]);
+                }
                 let terrain_looks = match looks::wanted(&adapter, report.looks()) {
                     Ok(wanted) => wanted,
                     Err(why) => return native_pack_async::WorkerOutcome::Refused(vec![why]),
@@ -8473,6 +8478,7 @@ impl Renderer {
             self.replace_executor(None);
             return Ok(Vec::new());
         };
+        native_pack::required_capabilities(&report.manifest, &self.adapter, &self.device)?;
         let terrain_looks = looks::wanted(&self.adapter, report.looks())?;
         if terrain_looks && self.looks_layout.is_none() {
             self.looks_layout = Some(looks::layout(&self.device));
