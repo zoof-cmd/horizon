@@ -107,6 +107,7 @@ fn level_inventory(level: &Level, size: usize) -> Vec<Option<ItemStack>> {
     for (slot, item, count, damage) in &level.inventory {
         if let Some(i) = (0..size).find(|&i| file_slot(i) == Some(*slot)) {
             slots[i] = Some(ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: item.as_str().into(),
                 count: *count,
                 damage: *damage,
@@ -581,6 +582,7 @@ mod tests {
 
     fn stack(item: &str, count: u32) -> ItemStack {
         ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
             item: item.into(),
             count,
             damage: 0,
@@ -789,7 +791,10 @@ mod tests {
             ));
             // The active item's limit allows a count the saved-item codec cannot read.
             let mut items = game.items().clone();
-            items.items.get_mut("minecraft:stone").unwrap().max_stack = 128;
+            Arc::make_mut(&mut items.items)
+                .get_mut("minecraft:stone")
+                .unwrap()
+                .max_stack = 128;
             game.server_items = Some(Arc::new(items));
             let mut firework = stack("minecraft:firework_rocket", 1);
             firework.data_mut().fireworks = Some((200, Vec::new()));

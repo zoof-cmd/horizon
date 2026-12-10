@@ -77,6 +77,7 @@ pub(super) fn classic_pack_allowed() -> bool {
 
 pub struct FrameGen {
     pub on: bool,
+    pub supported: bool,
     /// The refusal reason last logged, so a standing one logs once, not per frame.
     pub logged_refusal: Option<String>,
     /// The present thread failed to show a frame (or died): until the renderer has
@@ -328,9 +329,34 @@ pub struct Camera {
 }
 
 impl FrameGen {
-    pub fn new() -> Self {
+    pub fn supported(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
+        let info = adapter.get_info();
+        if info.backend == wgpu::Backend::Gl {
+            return false;
+        }
+        let flags = adapter.get_downlevel_capabilities().flags;
+        if !flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) {
+            return false;
+        }
+        let limits = device.limits();
+        if limits.max_compute_invocations_per_workgroup < 256
+            || limits.max_storage_textures_per_shader_stage < 2
+        {
+            return false;
+        }
+        let has_storage = |fmt: wgpu::TextureFormat| {
+            adapter
+                .get_texture_format_features(fmt)
+                .allowed_usages
+                .contains(wgpu::TextureUsages::STORAGE_BINDING)
+        };
+        has_storage(wgpu::TextureFormat::Rgba16Float) && has_storage(wgpu::TextureFormat::R32Float)
+    }
+
+    pub fn new(supported: bool) -> Self {
         Self {
             on: false,
+            supported,
             logged_refusal: None,
             paused: false,
             refused: false,
@@ -1155,7 +1181,7 @@ mod tests {
     /// another item shows as it is.
     #[test]
     fn the_made_frame_s_hand_is_halfway_on_screen() {
-        let mut fg = FrameGen::new();
+        let mut fg = FrameGen::new(true);
         let mut out = Vec::new();
         fg.halfway_hand(
             &[vertex(Vec3::new(0.0, 0.0, -1.0))],

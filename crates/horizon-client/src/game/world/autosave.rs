@@ -2,6 +2,29 @@
 //! `onTickRateChanged`), the players' autosaves, and the world's metadata (level.dat).
 use super::*;
 
+fn save_guests_on_autosave(
+    dedicated: bool,
+    integrated: bool,
+    stop_in_progress: bool,
+    keep_owner_files: bool,
+) -> bool {
+    dedicated && !stop_in_progress || integrated && !keep_owner_files
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::save_guests_on_autosave;
+
+    #[test]
+    fn saves_guests_for_running_dedicated_and_healthy_integrated_servers() {
+        assert!(save_guests_on_autosave(true, false, false, false));
+        assert!(!save_guests_on_autosave(true, false, true, false));
+        assert!(save_guests_on_autosave(false, true, false, false));
+        assert!(!save_guests_on_autosave(false, true, false, true));
+        assert!(!save_guests_on_autosave(false, false, false, false));
+    }
+}
+
 impl Game<'_> {
     pub(super) fn admit_entity_save() -> Result<()> {
         if !horizon_client::join_seq::visibility::passes_settled() {
@@ -64,8 +87,21 @@ impl Game<'_> {
         self.sync_level();
         // Level::write can synchronously replace the integrated owner file.
         let _ = self.finish_player_autosaves(true);
-        let stored_owner = self.store_owner();
-        if self.keep_owner_files {
+        // A stop's player phase saved the owner before the world, or could not
+        // (`save_leaving_guests`): level.dat keeps that, and no player file follows it. An
+        // owner a panic displaced is unplaced, which `store_owner` skips, and `keep_owner_files`
+        // keeps their files.
+        let owner_saved = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.owner.as_ref())
+            .is_some_and(|o| self.stop_save(o.uuid) != super::lan::StopSave::Unsaved);
+        let stored_owner = if owner_saved {
+            None
+        } else {
+            self.store_owner()
+        };
+        if self.keep_owner_files || owner_saved {
             // Crash teardown: `sync_level` filled the player from whatever is in place, not
             // from the owner's last consistent state.
             self.level.write_keeping_player(&self.world_root)?;
@@ -93,7 +129,12 @@ impl Game<'_> {
             self.options.execution_role == execution_role::ExecutionRole::DedicatedServer;
         let integrated =
             self.options.execution_role == execution_role::ExecutionRole::IntegratedServer;
-        let save_guests = dedicated || integrated && !self.keep_owner_files;
+        let save_guests = save_guests_on_autosave(
+            dedicated,
+            integrated,
+            self.stop_players.is_some(),
+            self.keep_owner_files,
+        );
         if save_guests && let Some(host) = self.lan.as_mut() {
             let owner = (!dedicated)
                 .then(|| host.owner.as_ref().map(|o| o.uuid))
