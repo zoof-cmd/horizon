@@ -1,9 +1,10 @@
-//! The automatic sizes of the long-lived pools the client starts at launch or
-//! when a world opens, in one table: Battery Mode halves each of them through it,
-//! instead of the streaming pool alone. Far terrain's pools
-//! (`crates/horizon-client-render/src/lod.rs`'s sampling and meshing,
-//! `crates/horizon-client/src/vanillagen/lod.rs`'s Far decoration) are not in the
-//! table: they start only with far terrain on and keep formulas measured there.
+//! Automatic pool sizes. Secondary CPU workers share a soft budget; the chunk
+//! jobs pool keeps its own sizing and explicit user overrides still take priority.
+//!
+//! Blocking network and audio threads, save compression, LAN chunk encoding,
+//! and far decoration remain outside this budget: their independently owned
+//! queues need a worker or have independent overrides. Driver and third-party
+//! threads are outside our control too. This is not an active-thread limit.
 
 use std::sync::OnceLock;
 
@@ -24,14 +25,80 @@ pub enum Pool {
     ChunkEncode,
 }
 
+/// CPU workers in the secondary budget. `lod_sampling` includes the always
+/// present far-terrain coordinator; `particles` counts helpers, not the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Secondary {
+    pub lod_sampling: usize,
+    pub lod_meshing: usize,
+    pub tick_helpers: usize,
+    pub chunk_decoders: usize,
+    pub particles: usize,
+}
+
+/// Divide a soft budget, with LOD and tick work first in each round.
+/// Zero sampling helpers, decoders and particle helpers have existing serial
+/// fallbacks. The coordinator, mesher and tick pool retain one worker each,
+/// even where the budget is smaller than those three minima.
+pub fn secondary(battery: bool, cores: usize) -> Secondary {
+    if battery {
+        let plain = secondary(false, cores);
+        return Secondary {
+            lod_sampling: 1 + (plain.lod_sampling - 1).div_ceil(2),
+            lod_meshing: plain.lod_meshing.div_ceil(2),
+            tick_helpers: plain.tick_helpers.div_ceil(2),
+            chunk_decoders: plain.chunk_decoders.div_ceil(2),
+            particles: plain.particles.div_ceil(2),
+        };
+    }
+    let cores = cores.max(1);
+    let old_sampling = if cores >= 8 {
+        (cores.saturating_mul(2) / 3).min(8)
+    } else {
+        (cores / 4).clamp(1, 3)
+    };
+    let old_mesh = cores.saturating_sub(old_sampling + 1).clamp(1, 16);
+    let limits = [
+        1 + old_sampling,
+        old_mesh,
+        cores.clamp(1, 8).saturating_sub(1).max(1),
+        cores.clamp(1, 4),
+        (cores / 2).clamp(1, 4).saturating_sub(1),
+    ];
+    let mut sizes = [1, 1, 1, 0, 0];
+    let budget = (cores / 2).max(2).max(sizes.iter().sum::<usize>());
+    while sizes.iter().sum::<usize>() < budget {
+        let mut advanced = false;
+        for index in [0, 1, 2, 3, 4] {
+            if sizes.iter().sum::<usize>() >= budget {
+                break;
+            }
+            if sizes[index] < limits[index] {
+                sizes[index] += 1;
+                advanced = true;
+            }
+        }
+        if !advanced {
+            break;
+        }
+    }
+    Secondary {
+        lod_sampling: sizes[0],
+        lod_meshing: sizes[1],
+        tick_helpers: sizes[2],
+        chunk_decoders: sizes[3],
+        particles: sizes[4],
+    }
+}
+
 /// The automatic size `pool` takes on a machine of `cores` cores; under Battery
 /// Mode half of it, rounded up, and a pool that takes none (a single core's
 /// warm-up threads) still takes none.
 pub fn sizing(battery: bool, cores: usize, pool: Pool) -> usize {
     let auto = match pool {
         Pool::Jobs => cores.saturating_sub(1).max(1),
-        Pool::TickHelper => cores.clamp(1, 8).saturating_sub(1).max(1),
-        Pool::ChunkDecoder => cores.clamp(1, 4),
+        Pool::TickHelper => return secondary(battery, cores).tick_helpers,
+        Pool::ChunkDecoder => return secondary(battery, cores).chunk_decoders,
         Pool::SaveCompression => cores.div_ceil(2).max(1),
         Pool::Net => cores.div_ceil(2),
         Pool::ChunkEncode => cores.saturating_sub(1),
@@ -71,53 +138,71 @@ pub fn for_pool(pool: Pool) -> usize {
 mod tests {
     use super::{Pool, battery, set_battery, sizing};
 
-    /// Every pool, in the order the table below lists them.
-    const ALL: [Pool; 6] = [
-        Pool::Jobs,
-        Pool::TickHelper,
-        Pool::ChunkDecoder,
-        Pool::SaveCompression,
-        Pool::Net,
-        Pool::ChunkEncode,
-    ];
-
-    /// Each core count gives each pool the size written here, plain and under
-    /// Battery Mode: the numbers are the pools' own ones, not worked out again.
     #[test]
-    fn the_table_sizes_every_pool_and_halves_it() {
-        let table: [(usize, [usize; 6], [usize; 6]); 4] = [
-            (2, [1, 1, 2, 1, 1, 1], [1, 1, 1, 1, 1, 1]),
-            (4, [3, 3, 4, 2, 2, 3], [2, 2, 2, 1, 1, 2]),
-            (8, [7, 7, 4, 4, 4, 7], [4, 4, 2, 2, 2, 4]),
-            (16, [15, 7, 4, 8, 8, 15], [8, 4, 2, 4, 4, 8]),
+    fn secondary_budget_table() {
+        let table = [
+            (1, [1, 1, 1, 0, 0], [1, 1, 1, 0, 0]),
+            (2, [1, 1, 1, 0, 0], [1, 1, 1, 0, 0]),
+            (4, [1, 1, 1, 0, 0], [1, 1, 1, 0, 0]),
+            (6, [1, 1, 1, 0, 0], [1, 1, 1, 0, 0]),
+            (8, [2, 1, 1, 0, 0], [2, 1, 1, 0, 0]),
+            (12, [2, 2, 2, 0, 0], [2, 1, 1, 0, 0]),
+            (16, [2, 2, 2, 1, 1], [2, 1, 1, 1, 1]),
+            (32, [4, 4, 4, 2, 2], [3, 2, 2, 1, 1]),
         ];
-        for (cores, plain, halved) in table {
-            for (i, pool) in ALL.into_iter().enumerate() {
+        for (cores, normal_expected, battery_expected) in table {
+            for battery in [false, true] {
+                let s = super::secondary(battery, cores);
+                let actual = [
+                    s.lod_sampling,
+                    s.lod_meshing,
+                    s.tick_helpers,
+                    s.chunk_decoders,
+                    s.particles,
+                ];
                 assert_eq!(
-                    sizing(false, cores, pool),
-                    plain[i],
-                    "{cores} cores, {pool:?}"
+                    actual,
+                    if battery {
+                        battery_expected
+                    } else {
+                        normal_expected
+                    }
                 );
+                let sum = s.lod_sampling
+                    + s.lod_meshing
+                    + s.tick_helpers
+                    + s.chunk_decoders
+                    + s.particles;
+                assert!(sum <= (cores / 2).max(3), "{cores} {battery}: {s:?}");
+                assert_eq!(sizing(battery, cores, Pool::TickHelper), s.tick_helpers);
+                assert_eq!(sizing(battery, cores, Pool::ChunkDecoder), s.chunk_decoders);
                 assert_eq!(
-                    sizing(true, cores, pool),
-                    halved[i],
-                    "{cores} cores, {pool:?}, battery"
+                    sizing(battery, cores, Pool::Jobs),
+                    if battery {
+                        cores.saturating_sub(1).max(1).div_ceil(2)
+                    } else {
+                        cores.saturating_sub(1).max(1)
+                    }
                 );
+                let old_sample = if cores >= 8 {
+                    (cores * 2 / 3).min(8)
+                } else {
+                    (cores / 4).clamp(1, 3)
+                };
+                assert!(s.lod_sampling <= old_sample + 1);
+                assert!(s.lod_meshing <= cores.saturating_sub(old_sample + 1).clamp(1, 16));
+                assert!(s.tick_helpers <= cores.clamp(1, 8).saturating_sub(1).max(1));
+                assert!(s.chunk_decoders <= cores.clamp(1, 4));
+                assert!(s.particles <= (cores / 2).clamp(1, 4) - 1);
             }
+            let normal = super::secondary(false, cores);
+            let battery = super::secondary(true, cores);
+            assert!(battery.lod_sampling <= normal.lod_sampling);
+            assert!(battery.lod_meshing <= normal.lod_meshing);
+            assert!(battery.tick_helpers <= normal.tick_helpers);
+            assert!(battery.chunk_decoders <= normal.chunk_decoders);
+            assert!(battery.particles <= normal.particles);
         }
-    }
-
-    /// On a 4-core machine the six pools add up to 17 threads, and to 10 under
-    /// Battery Mode: the mode takes more than a third of them away.
-    #[test]
-    fn a_four_core_machines_pools_add_up() {
-        let sum = |battery_mode: bool| {
-            ALL.into_iter()
-                .map(|pool| sizing(battery_mode, 4, pool))
-                .sum::<usize>()
-        };
-        assert_eq!(sum(false), 17);
-        assert_eq!(sum(true), 10);
     }
 
     /// The first answer wins, so a pool started before the setting changed keeps

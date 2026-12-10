@@ -6,10 +6,13 @@ use super::{Behaviour, Particle, ParticleEngine, ParticleLevel, Sprite, mod_curv
 /// The live particles it takes before `tick_all` uses more than one thread: a scoped thread costs
 /// tens of microseconds to start and join, and a simple particle about a tenth of one.
 pub(super) const PARALLEL_MIN: usize = 2048;
-/// Threads for ticking particles: half the machine's workers, at most four (the chunk workers and
-/// the render thread need cores too); `HORIZON_WORKER_THREADS` caps them as it does every pool.
+/// The caller plus the particle helpers' share of the secondary budget.
 pub(super) fn parallel_threads() -> usize {
-    (horizon_threads::worker_count() / 2).clamp(1, 4)
+    1 + horizon_threads::sizing::secondary(
+        horizon_threads::sizing::battery(),
+        horizon_threads::worker_count(),
+    )
+    .particles
 }
 pub(super) fn sprite_from_age_in(set_sprites: &[Vec<u32>], p: &mut Particle) {
     if p.removed {
