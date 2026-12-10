@@ -15,6 +15,12 @@ pub(super) fn required_capabilities(
     device: &wgpu::Device,
 ) -> Result<(), String> {
     let info = adapter.get_info();
+    if manifest.hiz.is_some() {
+        return Err(format!(
+            "shader pack requires \"hiz\", unavailable on {:?}",
+            info.backend
+        ));
+    }
     let compute = adapter
         .get_downlevel_capabilities()
         .flags

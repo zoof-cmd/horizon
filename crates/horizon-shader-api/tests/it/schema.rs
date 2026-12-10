@@ -41,6 +41,40 @@ fn required_capabilities_are_closed_and_optional() {
 }
 
 #[test]
+fn hiz_manifest_stage_and_reduction_are_checked() {
+    use horizon_shader_api::manifest::{HiZ, HiZReduction, HiZStage};
+    let head = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n[sky]\nfile = \"sky.wgsl\"\n";
+    assert_eq!(Manifest::parse(head).unwrap().hiz, None);
+    for (text, expected) in [
+        (
+            "stage = \"opaque\"",
+            HiZ { stage: HiZStage::Opaque, reduce: HiZReduction::Max },
+        ),
+        (
+            "stage = \"world\"\nreduce = \"min\"",
+            HiZ { stage: HiZStage::World, reduce: HiZReduction::Min },
+        ),
+        (
+            "stage = \"world\"\nreduce = \"max\"",
+            HiZ { stage: HiZStage::World, reduce: HiZReduction::Max },
+        ),
+    ] {
+        assert_eq!(
+            Manifest::parse(&format!("{head}[hiz]\n{text}\n")).unwrap().hiz,
+            Some(expected)
+        );
+    }
+    for text in [
+        "reduce = \"max\"",
+        "stage = \"transparent\"",
+        "stage = \"world\"\nreduce = \"both\"",
+        "stage = \"world\"\nextra = true",
+    ] {
+        assert!(Manifest::parse(&format!("{head}[hiz]\n{text}\n")).is_err(), "{text}");
+    }
+}
+
+#[test]
 fn reads_every_key_of_schema_1() {
     let m = Manifest::parse(&sample_text()).unwrap();
     assert_eq!(

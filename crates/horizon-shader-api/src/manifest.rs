@@ -199,10 +199,37 @@ pub struct Manifest {
     /// 0.2: the motion guide the post stage's `motion_at` reads, if the pack asks for it;
     /// needs `[[post]]`.
     pub motion: Option<Motion>,
+    /// The requested depth pyramid, once the renderer supports it.
+    pub hiz: Option<HiZ>,
     /// Whether post passes may read the color and depth before translucent terrain.
     pub post_opaque: bool,
     /// 0.2: kept resources and compute passes.
     pub kept: crate::kept::Kept,
+}
+
+/// The depth snapshot and reduction used to build a Hi-Z pyramid.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HiZ {
+    pub stage: HiZStage,
+    #[serde(default)]
+    pub reduce: HiZReduction,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HiZStage {
+    Opaque,
+    World,
+}
+
+/// Reversed depth: maximum is nearest, minimum is farthest.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HiZReduction {
+    #[default]
+    Max,
+    Min,
 }
 
 /// An opt-in device or engine capability required by a pack.
@@ -708,6 +735,7 @@ struct Raw {
     displacement: Option<RawDisplacement>,
     ray_tracing: Option<RayTracing>,
     motion: Option<Motion>,
+    hiz: Option<HiZ>,
     #[serde(default)]
     post_opaque: bool,
     kept: Option<crate::kept::RawKept>,
@@ -1518,6 +1546,7 @@ impl Manifest {
             displacement,
             ray_tracing: raw.ray_tracing,
             motion: raw.motion,
+            hiz: raw.hiz,
             post_opaque: raw.post_opaque,
             kept,
         })
