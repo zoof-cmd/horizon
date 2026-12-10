@@ -135,6 +135,17 @@ mod tests {
     }
 
     #[test]
+    fn strongest_pressure_is_delivered_once_per_frame() {
+        let generation = trim_generation();
+        notify_pressure(40);
+        notify_pressure(10);
+        assert_eq!(take_pressure(), 40);
+        assert_eq!(trim_generation(), generation + 1);
+        assert_eq!(take_pressure(), 0);
+        assert_eq!(trim_generation(), generation + 1);
+    }
+
+    #[test]
     fn thermal_hysteresis_requires_continuous_cooling_and_is_opt_in() {
         let mut h = ThermalHysteresis::default();
         assert!(!h.update(false, 5, 0));
