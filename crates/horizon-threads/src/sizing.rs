@@ -36,21 +36,12 @@ pub struct Secondary {
     pub particles: usize,
 }
 
-/// Divide a soft budget, with LOD and tick work first in each round.
+/// Keep the original sizes on machines with at least eight cores, unless Battery
+/// Mode is on. Otherwise divide a soft budget, with LOD and tick work first.
 /// Zero sampling helpers, decoders and particle helpers have existing serial
 /// fallbacks. The coordinator, mesher and tick pool retain one worker each,
 /// even where the budget is smaller than those three minima.
 pub fn secondary(battery: bool, cores: usize) -> Secondary {
-    if battery {
-        let plain = secondary(false, cores);
-        return Secondary {
-            lod_sampling: 1 + (plain.lod_sampling - 1).div_ceil(2),
-            lod_meshing: plain.lod_meshing.div_ceil(2),
-            tick_helpers: plain.tick_helpers.div_ceil(2),
-            chunk_decoders: plain.chunk_decoders.div_ceil(2),
-            particles: plain.particles.div_ceil(2),
-        };
-    }
     let cores = cores.max(1);
     let old_sampling = if cores >= 8 {
         (cores.saturating_mul(2) / 3).min(8)
@@ -58,15 +49,25 @@ pub fn secondary(battery: bool, cores: usize) -> Secondary {
         (cores / 4).clamp(1, 3)
     };
     let old_mesh = cores.saturating_sub(old_sampling + 1).clamp(1, 16);
-    let limits = [
+    let mut limits = [
         1 + old_sampling,
         old_mesh,
         cores.clamp(1, 8).saturating_sub(1).max(1),
         cores.clamp(1, 4),
         (cores / 2).clamp(1, 4).saturating_sub(1),
     ];
-    let mut sizes = [1, 1, 1, 0, 0];
-    let budget = (cores / 2).max(2).max(sizes.iter().sum::<usize>());
+    if battery {
+        limits[0] = 1 + old_sampling.div_ceil(2);
+        for limit in &mut limits[1..] {
+            *limit = limit.div_ceil(2);
+        }
+    }
+    let mut sizes = if cores >= 8 && !battery {
+        limits
+    } else {
+        [1, 1, 1, 0, 0]
+    };
+    let budget = cores.max(3);
     while sizes.iter().sum::<usize>() < budget {
         let mut advanced = false;
         for index in [0, 1, 2, 3, 4] {
@@ -143,12 +144,12 @@ mod tests {
         let table = [
             (1, [1, 1, 1, 0, 0], [1, 1, 1, 0, 0]),
             (2, [1, 1, 1, 0, 0], [1, 1, 1, 0, 0]),
-            (4, [1, 1, 1, 0, 0], [1, 1, 1, 0, 0]),
-            (6, [1, 1, 1, 0, 0], [1, 1, 1, 0, 0]),
-            (8, [2, 1, 1, 0, 0], [2, 1, 1, 0, 0]),
-            (12, [2, 2, 2, 0, 0], [2, 1, 1, 0, 0]),
-            (16, [2, 2, 2, 1, 1], [2, 1, 1, 1, 1]),
-            (32, [4, 4, 4, 2, 2], [3, 2, 2, 1, 1]),
+            (4, [2, 1, 1, 0, 0], [2, 1, 1, 0, 0]),
+            (6, [2, 2, 2, 0, 0], [2, 2, 2, 0, 0]),
+            (8, [6, 2, 7, 4, 3], [3, 1, 2, 1, 1]),
+            (12, [9, 3, 7, 4, 3], [3, 2, 3, 2, 2]),
+            (16, [9, 7, 7, 4, 3], [4, 4, 4, 2, 2]),
+            (32, [9, 16, 7, 4, 3], [5, 8, 4, 2, 2]),
         ];
         for (cores, normal_expected, battery_expected) in table {
             for battery in [false, true] {
@@ -173,7 +174,9 @@ mod tests {
                     + s.tick_helpers
                     + s.chunk_decoders
                     + s.particles;
-                assert!(sum <= (cores / 2).max(3), "{cores} {battery}: {s:?}");
+                if battery || cores < 8 {
+                    assert!(sum <= cores.max(3), "{cores} {battery}: {s:?}");
+                }
                 assert_eq!(sizing(battery, cores, Pool::TickHelper), s.tick_helpers);
                 assert_eq!(sizing(battery, cores, Pool::ChunkDecoder), s.chunk_decoders);
                 assert_eq!(
@@ -202,6 +205,33 @@ mod tests {
             assert!(battery.tick_helpers <= normal.tick_helpers);
             assert!(battery.chunk_decoders <= normal.chunk_decoders);
             assert!(battery.particles <= normal.particles);
+        }
+    }
+
+    #[test]
+    fn the_table_sizes_every_pool_and_halves_it() {
+        let pools = [
+            Pool::Jobs,
+            Pool::TickHelper,
+            Pool::ChunkDecoder,
+            Pool::SaveCompression,
+            Pool::Net,
+            Pool::ChunkEncode,
+        ];
+        let table = [
+            (8, [7, 7, 4, 4, 4, 7]),
+            (12, [11, 7, 4, 6, 6, 11]),
+            (16, [15, 7, 4, 8, 8, 15]),
+            (32, [31, 7, 4, 16, 16, 31]),
+        ];
+        for (cores, original) in table {
+            for (pool, old) in pools.into_iter().zip(original) {
+                assert_eq!(sizing(false, cores, pool), old, "{cores} {pool:?}");
+                assert!(
+                    sizing(true, cores, pool) <= old.div_ceil(2),
+                    "{cores} {pool:?}"
+                );
+            }
         }
     }
 

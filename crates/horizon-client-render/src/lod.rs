@@ -7229,12 +7229,14 @@ mod tests {
         }
     }
     #[test]
-    fn lod_threads_fit_within_secondary_budget() {
+    fn lod_threads_fit_within_secondary_budget_when_enabled() {
         for cores in [4usize, 8, 11, 12, 16, 64] {
-            assert!(
-                sampling_threads(cores) + 1 + meshing_threads(cores) <= (cores / 2).max(3),
-                "{cores} cores exceeds the secondary budget"
-            );
+            if cores < 8 || horizon_threads::sizing::battery() {
+                assert!(
+                    sampling_threads(cores) + 1 + meshing_threads(cores) <= cores.max(3),
+                    "{cores} cores exceeds the secondary budget"
+                );
+            }
         }
     }
 
