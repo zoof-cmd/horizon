@@ -793,6 +793,8 @@ mod visbuffer;
 mod wgsl_prefix;
 mod world_handover;
 mod world_post;
+#[allow(dead_code)]
+mod hiz;
 pub mod world_primitives;
 mod world_views;
 
