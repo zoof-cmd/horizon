@@ -340,7 +340,8 @@ fn kept() -> String {
          blocks, clears it). A texture has this frame's version, `<name>`, and last frame's, `<name>_previous`; a buffer\n  \
          has one. Both names are free WGSL names, as an `output`'s, and no word WGSL reserves.\n\
          - `[[before_world]]`: a compute pass once a frame, before the world draws: `file`, `dispatch` (`[x, y, z]`\n  \
-         cells, or `\"pixels\"`, one per texel of the render size), `workgroup = [x, y, z]`, `reads` and `writes`.\n\
+         cells, or `\"pixels\"`, `\"pixels_half\"` or `\"pixels_quarter\"`, one per texel at full, half or quarter\n  \
+         render size respectively, rounded up to at least one texel), `workgroup = [x, y, z]`, `reads` and `writes`.\n\
          - `[[post]]` with `compute = true` and the same keys: a dispatch in the chain where it stands. It has no `output`\n  \
          or `scale`, isn't the last entry and doesn't advance `previous`. An ordinary pass lists what it `reads`, and its\n  \
          `output` may name a kept texture, which it draws at that texture's size.\n\

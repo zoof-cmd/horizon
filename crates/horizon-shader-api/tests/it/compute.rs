@@ -16,6 +16,29 @@ fn parse(extra: &str) -> Result<Manifest, String> {
     Manifest::parse(&format!("{HEAD}{extra}{LAST}"))
 }
 
+#[test]
+fn scaled_pixel_dispatches_match_scaled_textures_and_validate_wgsl() {
+    for (dispatch, expected, extent) in [
+        ("pixels_half", Dispatch::PixelsHalf, [2, 3, 1]),
+        ("pixels_quarter", Dispatch::PixelsQuarter, [1, 2, 1]),
+    ] {
+        let entry = format!(
+            "[[post]]\nfile = \"c.wgsl\"\ncompute = true\ndispatch = \"{dispatch}\"\n\
+             workgroup = [8, 8, 1]\nwrites = [\"tex\"]\n"
+        );
+        let manifest = format!("{RES}{entry}{LAST}");
+        let parsed = Manifest::parse(&format!("{HEAD}{manifest}")).unwrap();
+        assert_eq!(parsed.post[0].dispatch, Some(expected));
+        assert_eq!(expected.cells([3, 5]), extent);
+        assert_eq!(expected.cells([1, 1]), [1, 1, 1]);
+        let files = [
+            ("c.wgsl", "fn compute(input: ComputeInput) { if input.in_bounds { textureStore(tex, vec2<i32>(input.cell.xy), vec4<f32>(1.0)); } }\n"),
+            ("last.wgsl", "fn post(input: PostInput) -> vec4<f32> { return input.color; }\n"),
+        ];
+        check(&pack(&manifest, &files)).unwrap();
+    }
+}
+
 fn refused(extra: &str, needle: &str) {
     let e = parse(extra).expect_err(extra);
     assert!(e.contains(needle), "{needle:?} not in {e:?}");
@@ -618,7 +641,7 @@ fn a_compute_entry_is_a_dispatch_in_the_chain() {
     parse(&shaped("[70000, 1, 1]", "[2, 1, 1]")).unwrap();
     refused(
         &shaped("\"rows\"", "[1, 1, 1]"),
-        "dispatch is \"pixels\" or [x, y, z] cells",
+        "dispatch is \"pixels\", \"pixels_half\", \"pixels_quarter\" or [x, y, z] cells",
     );
     // An ordinary pass writes its output only.
     for key in [

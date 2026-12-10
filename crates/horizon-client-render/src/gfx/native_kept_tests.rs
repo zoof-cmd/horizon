@@ -1460,6 +1460,32 @@ fn a_pixels_dispatch_covers_a_render_size_off_the_workgroup() {
     );
 }
 
+#[test]
+fn scaled_pixels_dispatches_match_the_shader_bounds() {
+    let files = [
+        (
+            "c.wgsl",
+            "fn compute(input: ComputeInput) {\n    \
+             textureStore(hit, input.cell.xy, vec4<f32>(select(0.5, 1.0, input.in_bounds)));\n}\n",
+        ),
+        (
+            "l.wgsl",
+            "fn post(input: PostInput) -> vec4<f32> {\n    var n = 0.0;\n    \
+             for (var i = 0; i < 64; i++) { n += textureLoad(hit, vec2<i32>(i % 8, i / 8), 0).r; }\n    \
+             return vec4<f32>(n / 32.0, 0.0, 0.0, 1.0);\n}\n",
+        ),
+    ];
+    for (dispatch, sum) in [("pixels_half", 7.0), ("pixels_quarter", 3.0)] {
+        let manifest = format!(
+            "[[resource]]\nname = \"hit\"\nformat = \"r32float\"\nsize = [8, 8]\n\
+             keep = \"view\"\n[[post]]\nfile = \"c.wgsl\"\ncompute = true\n\
+             dispatch = \"{dispatch}\"\nworkgroup = [2, 2, 1]\nwrites = [\"hit\"]\n\
+             [[post]]\nfile = \"l.wgsl\"\nreads = [\"hit\"]\n"
+        );
+        computes(&manifest, &files, &[([1, 1], [3, 5], [sum / 32.0, 0.0, 0.0])]);
+    }
+}
+
 /// Kept resources cost a pack without them nothing: its chain makes one group layout, and on
 /// its first frame a bind group a pass and one for the tonemap, as before them; none on the
 /// next frame. A pack with them makes a group layout a pass besides, and its groups once for
