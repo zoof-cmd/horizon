@@ -240,6 +240,8 @@
   "Black Level": "Уровень чёрного",
   "UI Brightness": "Яркость интерфейса",
   "Battery Mode": "Режим экономии",
+  "Thermal FPS Limit": "Ограничение FPS при нагреве",
+  "On Android, limits FPS to 30 when the device is severely hot.": "На Android ограничивает частоту до 30 FPS при сильном нагреве устройства.",
   "Graphics API": "Графический API",
   "Translucent Batching": "Пакетная отрисовка прозрачного",
   "Performance Overlay": "Оверлей производительности",

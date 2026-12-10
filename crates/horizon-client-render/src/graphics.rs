@@ -1021,6 +1021,8 @@ pub struct Graphics {
     /// cap applies at once. Off by default; it changes when frames are drawn and
     /// how many threads run, never what they show or the ticks.
     pub battery: bool,
+    /// Opt-in Android thermal protection; never alters the saved user frame limit.
+    pub thermal_fps: bool,
     /// Reuse the shader pack's last shadow map when sun, view, scene revision and
     /// pack uniforms still match. Off by default: vanilla loaders redraw every frame
     /// (or every `shadowInterval`), and a hit with a stale key shows old shadows.
@@ -1112,6 +1114,7 @@ impl Default for Graphics {
             hdr_failed_start: None,
             safe_start: None,
             battery: false,
+            thermal_fps: false,
             shadow_cache: false,
             shadow_quality: 1.0,
             max_shadow_distance: 32,
@@ -1306,6 +1309,7 @@ impl Graphics {
                 "hdrFailedStart" => g.hdr_failed_start = Some(value.to_owned()),
                 "safeStart" => g.safe_start = Some(value.to_owned()),
                 "batteryMode" => g.battery = flag(g.battery),
+                "thermalFps" => g.thermal_fps = flag(g.thermal_fps),
                 "shadowCache" => g.shadow_cache = flag(g.shadow_cache),
                 "shadowQuality" => {
                     g.shadow_quality =
@@ -1433,6 +1437,7 @@ impl Graphics {
             text += &format!("watchdogDriver:{driver}\n");
         }
         text += &format!("msaa4x:{}\n", bool_text(self.msaa4x));
+        text += &format!("thermalFps:{}\n", bool_text(self.thermal_fps));
         text
     }
     pub fn save(&self, dir: &Path) {
@@ -2225,5 +2230,16 @@ mod tests {
         assert_eq!(g.battery_limit(260, false, true), 30);
         assert_eq!(g.battery_limit(260, true, false), 30);
         assert_eq!(g.battery_limit(10, true, false), 10);
+    }
+
+    #[test]
+    fn thermal_fps_is_opt_in_and_persisted() {
+        assert!(!Graphics::default().thermal_fps);
+        assert!(!Graphics::parse("").thermal_fps);
+        let settings = Graphics {
+            thermal_fps: true,
+            ..Graphics::default()
+        };
+        assert!(Graphics::parse(&settings.serialize()).thermal_fps);
     }
 }

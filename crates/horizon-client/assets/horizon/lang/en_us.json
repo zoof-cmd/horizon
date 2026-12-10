@@ -1,4 +1,6 @@
 {
+  "Thermal FPS Limit": "Thermal FPS Limit",
+  "On Android, limits FPS to 30 when the device is severely hot.": "On Android, limits FPS to 30 when the device is severely hot.",
   "horizon.no_resources.title": "No prepared game files",
   "horizon.no_resources.prepare": "Prepare them with horizon-prepare --prepare, or pass --resources <folder>.",
   "horizon.no_resources.looked_in": "No prepared game files in %s",
