@@ -207,16 +207,39 @@ mod tests {
 
     #[test]
     fn only_changed_list_is_invalidated() {
-        let a = horizon_client::join_seq::JoinList::<u32>::default();
-        let b = horizon_client::join_seq::JoinList::<u32>::default();
-        let other = horizon_client::join_seq::JoinList::<u32>::default();
+        use horizon_client::join_seq::{JoinList, JoinSeq, Joined};
+
+        struct Entity {
+            join: JoinSeq,
+            x: i32,
+        }
+        impl Joined for Entity {
+            fn join_seq(&self) -> JoinSeq {
+                self.join
+            }
+            fn set_join_seq(&mut self, join: JoinSeq) {
+                self.join = join;
+            }
+        }
+        let a = JoinList::<Entity>::default();
+        let mut b = JoinList::<Entity>::default();
         let mut index = EntityQueryIndex::default();
         assert!(index.observe_stamps(vec![a.stamp(), b.stamp()]));
         index.buckets[0] = Some(Bucket::default());
         index.buckets[1] = Some(Bucket::default());
         assert!(!index.observe_stamps(vec![a.stamp(), b.stamp()]));
-        assert!(index.observe_stamps(vec![a.stamp(), other.stamp()]));
+        b.push(Entity {
+            join: JoinSeq::UNJOINED,
+            x: 0,
+        });
+        assert!(index.observe_stamps(vec![a.stamp(), b.stamp()]));
         assert!(!index.needs_rebuild(0));
         assert!(index.needs_rebuild(1));
+        index.buckets[1] = Some(Bucket::default());
+        b[0].x = 32;
+        assert!(index.observe_stamps(vec![a.stamp(), b.stamp()]));
+        assert!(!index.needs_rebuild(0));
+        assert!(index.needs_rebuild(1));
+        assert_eq!(b[0].x, 32);
     }
 }
