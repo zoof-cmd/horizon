@@ -90,6 +90,13 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     fn load(&self, _x: i32, _z: i32) -> Option<Chunk> {
         None
     }
+    /// Load a final chunk or prepare its proto in one operation.
+    fn load_or_proto(&self, worker: &mut Self::Worker, x: i32, z: i32) -> Result<Chunk, Proto> {
+        match self.load(x, z) {
+            Some(chunk) => Ok(chunk),
+            None => Err(self.proto(worker, x, z)),
+        }
+    }
     /// What a loaded chunk needs from the generator before the game uses it,
     /// on the worker that loaded it.
     fn prepare_loaded(&self, _worker: &mut Self::Worker, _chunk: &Chunk) {}
@@ -1373,13 +1380,12 @@ impl<G: ChunkGenerator> Jobs<G> {
             mesh_scratch,
         } = local;
         let done = match job {
-            Job::Generate(x, z) => match generator.load(x, z) {
-                Some(chunk) => {
+            Job::Generate(x, z) => match generator.load_or_proto(&mut *worker, x, z) {
+                Ok(chunk) => {
                     generator.prepare_loaded(&mut *worker, &chunk);
                     Done::Generated(chunk)
                 }
-                None => {
-                    let proto = generator.proto(&mut *worker, x, z);
+                Err(proto) => {
                     let decorated = generator.is_decorated(&proto);
                     Done::Proto(x, z, proto, decorated)
                 }
