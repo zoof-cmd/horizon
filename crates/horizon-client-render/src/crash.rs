@@ -126,7 +126,7 @@ struct ReportType {
     comments: &'static [&'static str],
 }
 const CRASH: ReportType = ReportType {
-    header: "Horizon Crash Report",
+    header: "Armorizon Crash Report",
     comments: COMMENTS,
 };
 /// `ReportType.NETWORK_PROTOCOL_ERROR`, a disconnect's report.
