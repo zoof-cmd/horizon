@@ -1,5 +1,5 @@
 name: zoof release
-# Builds Horizon releases for zoof-cmd/horizon from GitHub-hosted runners only.
+# Builds Horizon releases for zoof-cmd/horizon from GitHub-hosted runners only. 
 # Artifacts: horizon-linux-x86_64.tar.gz, horizon-windows-x64.zip (each with horizon-native-build), horizon-source.tar.gz,
 # horizon-sdk-linux-x86_64.tar.gz and horizon-sdk-windows-x64.tar.gz (the prebuilt game for native mods, when they
 # build), SHA256SUMS.

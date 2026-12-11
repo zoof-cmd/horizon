@@ -13,6 +13,7 @@ members = [
     "crates/horizon-official",
     "crates/horizon-heartbeat",
     "crates/horizon-name-tag",
+    "crates/horizon-pregen",
 
     "crates/horizon-core",
     "crates/horizon-platform",
@@ -25,6 +26,7 @@ members = [
     "crates/horizon-threads",
     "crates/horizon-hdr",
     "crates/horizon-world",
+    "crates/horizon-chunk-store",
     "crates/horizon-client",
     "crates/horizon-engine-slots",
     "crates/horizon-mod-points",
@@ -40,7 +42,9 @@ members = [
     "crates/horizon-server-files",
     "crates/horizon-java-properties",
     "crates/horizon-anticheat",
+    "crates/horizon-antidupe",
     "crates/horizon-chat-filter",
+    "crates/horizon-chunk-codec",
     # The Model Context Protocol, shared by horizon-ctl, horizon-server and the launcher.
     "crates/horizon-mcp",
     "crates/horizon-server",
@@ -123,7 +127,7 @@ wgpu-hal = { path = "third_party/wgpu-hal" }
 # crates/meridian-android. 26 lines in the Android backend, marked "Horizon's patch"; nothing
 # changes on the other platforms (THIRD_PARTY_NOTICES.md).
 winit = { path = "third_party/winit" }
-# naga 30.0.1, with the fixes to its GLSL frontend that shader packs need (THIRD_PARTY_NOTICES.md).
+# naga 30.0.1, with fixes to its GLSL frontend and override branch pruning in its backend pass (THIRD_PARTY_NOTICES.md).
 naga = { path = "third_party/naga" }
 # libmimalloc-sys 0.1.49 whose mimalloc v3 counts bits without POPCNT when MSVC builds it: the
 # game died before main on CPUs without it (Core 2, #7264; THIRD_PARTY_NOTICES.md). Drop this and

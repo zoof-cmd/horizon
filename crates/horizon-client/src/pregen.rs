@@ -5,6 +5,38 @@
 //! then the band moves on and the rows behind it unload and are saved, so
 //! memory stays bounded whatever the radius.
 use crate::streaming::Band;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static WITHOUT_CHEATS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_without_cheats(enabled: bool) {
+    WITHOUT_CHEATS.store(enabled, Ordering::Relaxed);
+}
+
+pub fn without_cheats() -> bool {
+    WITHOUT_CHEATS.load(Ordering::Relaxed)
+}
+
+pub fn effective_permission(permission: u8, owner: bool, command: &str) -> u8 {
+    effective_permission_with(without_cheats(), permission, owner, command)
+}
+
+fn effective_permission_with(flag: bool, permission: u8, owner: bool, command: &str) -> u8 {
+    let command = command.trim().strip_prefix('/').unwrap_or(command.trim());
+    if flag && owner && command.split_whitespace().next() == Some("pregen") {
+        permission.max(crate::command::vanilla::GAMEMASTERS)
+    } else {
+        permission
+    }
+}
+
+pub fn command_tree_open() -> serde_json::Value {
+    let mut tree = command_tree();
+    if let Some(pregen) = tree["children"]["pregen"].as_object_mut() {
+        pregen.remove("permissions");
+    }
+    tree
+}
 
 /// The opt-in command's report-format tree, beside vanilla's exported report.
 /// The server sends this to clients so they can complete the command too.
@@ -172,6 +204,40 @@ impl Pregen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_without_cheats_is_limited_to_owner_pregen() {
+        assert_eq!(
+            effective_permission_with(true, 0, true, "pregen start 10"),
+            2
+        );
+        assert_eq!(
+            effective_permission_with(true, 0, true, "/pregen status"),
+            2
+        );
+        assert_eq!(
+            effective_permission_with(true, 0, false, "pregen status"),
+            0
+        );
+        assert_eq!(
+            effective_permission_with(false, 0, true, "pregen status"),
+            0
+        );
+        assert_eq!(
+            effective_permission_with(true, 0, true, "gamemode creative"),
+            0
+        );
+        assert_eq!(effective_permission_with(true, 4, true, "pregen status"), 4);
+    }
+
+    #[test]
+    fn open_command_tree_has_no_permission_requirement() {
+        assert!(
+            command_tree_open()["children"]["pregen"]
+                .get("permissions")
+                .is_none()
+        );
+    }
 
     #[test]
     #[ignore = "daily"]
