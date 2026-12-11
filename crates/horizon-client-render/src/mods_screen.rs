@@ -294,7 +294,7 @@ impl ModsScreen {
             }
             let status = if let Some(problem) = &installed.problem {
                 Some(
-                    if problem == horizon_client::mod_list::ANDROID_NATIVE_UNSUPPORTED {
+                    if problem == crate::mod_list::ANDROID_NATIVE_UNSUPPORTED {
                         tr("horizon.mods.screen.android_native_unsupported")
                     } else {
                         Text::literal(problem.clone())
