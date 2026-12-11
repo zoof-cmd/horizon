@@ -1,0 +1,6 @@
+cargo fmt --all -- --check 2>&1 | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo clippy --profile fast --locked -p horizon-mod-host -p horizon-mod-package -p horizon-client-render --all-targets 2>&1 | grep -E "^(error)|^\s+-->" | head -60; test ${PIPESTATUS[0]} -eq 0
+cd launcher && cargo clippy --locked --all-targets 2>&1 | grep -E "^(error)|^\s+-->" | head -60; test ${PIPESTATUS[0]} -eq 0
+cargo test --profile fast --locked -p horizon-mod-host -p horizon-mod-package 2>&1 | tail -40; test ${PIPESTATUS[0]} -eq 0
+cd launcher && cargo test --locked -- reason identity native_mods 2>&1 | grep -E "^test .*FAILED|panicked|test result|^error" | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo test --profile fast --locked -p horizon-client-render --lib -- mods_screen 2>&1 | grep -E "^test .*FAILED|panicked|test result|^error" | head -20; test ${PIPESTATUS[0]} -eq 0
