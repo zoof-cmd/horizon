@@ -334,8 +334,8 @@ pub fn default_texture_budget_for_ram(ram_bytes: Option<u64>) -> u64 {
 /// resources loaded from now on.
 pub fn set_texture_budget(mib: u32) {
     if mib == 0 {
-        let auto = default_texture_budget_for_ram(horizon_system::ram_bytes())
-            .min(DEFAULT_TEXTURE_BUDGET);
+        let auto =
+            default_texture_budget_for_ram(horizon_system::ram_bytes()).min(DEFAULT_TEXTURE_BUDGET);
         AUTO_TEXTURE_BUDGET.store(auto, std::sync::atomic::Ordering::Relaxed);
     }
     TEXTURE_BUDGET_MIB.store(mib, std::sync::atomic::Ordering::Relaxed);
