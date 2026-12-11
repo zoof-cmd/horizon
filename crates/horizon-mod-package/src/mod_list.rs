@@ -20,7 +20,8 @@ pub const NATIVE_DIR: &str = "horizon-native-mods";
 /// Why a native mod installed in [`NATIVE_DIR`] doesn't run in this game.
 pub const NOT_BUILT: &str = "Installed, not built into this game: build the game with it in the launcher (Settings > Native mods), then play the instance that build is in.";
 /// A native-only package cannot run in the Android game host.
-pub const ANDROID_NATIVE_UNSUPPORTED: &str = "Native mods aren't supported on Android yet; content and Wasm mods work.";
+pub const ANDROID_NATIVE_UNSUPPORTED: &str =
+    "Native mods aren't supported on Android yet; content and Wasm mods work.";
 
 /// Select the platform-specific refusal without affecting content or Wasm packages.
 pub fn android_native_refusal(

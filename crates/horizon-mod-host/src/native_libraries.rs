@@ -197,7 +197,11 @@ mod tests {
         let rust = identity_refusal("example", "new example 1 rust-a", "new", "rust-b").unwrap();
         assert!(rust.contains("rust-a") && rust.contains("rust-b") && rust.contains("Rust"));
         assert!(identity_refusal("example", "new example 1 rust-b", "new", "rust-b").is_none());
-        assert!(identity_refusal("example", "", "new", "rust-b").unwrap().contains("unknown"));
+        assert!(
+            identity_refusal("example", "", "new", "rust-b")
+                .unwrap()
+                .contains("unknown")
+        );
     }
     #[test]
     fn hash_phase_refuses_missing_corrupt_and_traversal_by_mod_name() {
