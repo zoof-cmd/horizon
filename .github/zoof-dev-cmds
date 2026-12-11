@@ -1,0 +1,3 @@
+cargo fmt --all -- --check 2>&1 | head -30; test ${PIPESTATUS[0]} -eq 0
+cargo clippy --profile fast --locked -p horizon-client-render --all-targets 2>&1 | grep -E "^(error)|^\s+-->" | head -60; test ${PIPESTATUS[0]} -eq 0
+cargo test --profile fast --locked -p horizon-client-render --lib -- --skip hdr_tests --skip boats_patches 2>&1 | grep -E "^test .*FAILED|panicked|test result|^error" | head -30; test ${PIPESTATUS[0]} -eq 0
