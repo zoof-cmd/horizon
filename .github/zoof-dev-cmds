@@ -1,0 +1,3 @@
+cargo test --profile fast --locked -p horizon-mod-host -p horizon-mod-package 2>&1 | grep -E "^test .*FAILED|test result" | head; test ${PIPESTATUS[0]} -eq 0
+cd launcher && cargo build --locked --tests 2>&1 | grep -vE "^\s+(Compiling|Checking|Downloaded)" | grep -E "undefined|cannot find|rust-lld|ld\.|collect2|warning: |= note|error" | cut -c1-400 | tail -40; test ${PIPESTATUS[0]} -eq 0
+df -h / | tail -1; free -m | head -2
