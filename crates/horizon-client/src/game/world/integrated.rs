@@ -198,15 +198,19 @@ pub(super) struct Integrated {
 impl Integrated {
     /// Queue every change, even if the currently published tree still has the requested state:
     /// an earlier update may be waiting for a busy server thread.
-    fn queue_pregen_option(&self, enabled: bool) {
+    fn queue_pregen_option(&self, enabled: bool, without_cheats: bool) {
         let _ = self.tasks.send(Box::new(move |g| {
             use horizon_client::command::vanilla;
+            let permission_changed = horizon_client::pregen::without_cheats() != without_cheats;
+            horizon_client::pregen::set_without_cheats(without_cheats);
             if g.ui.dispatcher.0.find("pregen").is_some() != enabled {
                 vanilla::set_horizon_commands(enabled);
                 g.ui.dispatcher = super::chat::SessionDispatcher(std::sync::Arc::new(
                     vanilla::session_dispatcher(&g.level.rule_registry, &g.level.enabled_features),
                 ));
                 g.restore_native_commands();
+                g.resend_commands_filtered();
+            } else if permission_changed {
                 g.resend_commands_filtered();
             }
         }));
@@ -498,7 +502,7 @@ impl Game<'_> {
         let enabled = self.options.pregen || horizon_hooks::engine::pregen_command();
         // Check on the server, after earlier updates have run, so a later toggle
         // wins. Do not block the window when an unrelated setting changes.
-        server.queue_pregen_option(enabled);
+        server.queue_pregen_option(enabled, horizon_hooks::engine::pregen_without_cheats());
     }
 
     /// `Minecraft.hasSingleplayerServer`: a world of this window's own, run
@@ -537,6 +541,7 @@ impl Game<'_> {
         create: Option<&WorldOptions>,
     ) -> Result<()> {
         self.client_logging_out();
+        horizon_client::pregen::set_without_cheats(horizon_hooks::engine::pregen_without_cheats());
         horizon_client::command::vanilla::set_horizon_commands(
             self.options.pregen || horizon_hooks::engine::pregen_command(),
         );
@@ -2249,8 +2254,8 @@ pub(super) mod tests {
         };
         // The receiver deliberately does not run either task between the updates. In particular,
         // the dispatcher can still show the old value when the owner toggles back.
-        server.queue_pregen_option(true);
-        server.queue_pregen_option(false);
+        server.queue_pregen_option(true, false);
+        server.queue_pregen_option(false, false);
         assert!(
             waiting_server.try_recv().is_ok(),
             "enable must reach the server"

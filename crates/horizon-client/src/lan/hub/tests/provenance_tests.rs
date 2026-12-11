@@ -709,13 +709,14 @@ fn provenance_disabled_command_packet_is_byte_identical_and_enabled_tools_are_re
             &crate::lan::commands::with_session_tools(&hub.mod_commands.0),
             &hub.sync.features,
             &hub.rule_registry,
+            false,
         );
         assert_eq!(
-            Clientbound::Commands(hub.commands_packet(level)).encode(),
+            Clientbound::Commands(hub.commands_packet(level, false)).encode(),
             Clientbound::Commands(baseline).encode(),
         );
         assert!(
-            !hub.commands_packet(level)
+            !hub.commands_packet(level, false)
                 .nodes
                 .iter()
                 .any(|n| n.name == "antidupe")
@@ -730,12 +731,12 @@ fn provenance_disabled_command_packet_is_byte_identical_and_enabled_tools_are_re
     };
     hub.set_provenance(Some(sink));
     assert!(
-        !hub.commands_packet(2)
+        !hub.commands_packet(2, false)
             .nodes
             .iter()
             .any(|n| n.name == "antidupe")
     );
-    let packet = hub.commands_packet(3);
+    let packet = hub.commands_packet(3, false);
     let tools = packet.nodes.iter().find(|n| n.name == "antidupe").unwrap();
     let names: Vec<_> = tools
         .children
@@ -751,7 +752,7 @@ fn provenance_disabled_command_packet_is_byte_identical_and_enabled_tools_are_re
         panic!("expected quarantine ledger")
     };
     hub.set_provenance(Some(sink));
-    let packet = hub.commands_packet(3);
+    let packet = hub.commands_packet(3, false);
     let tools = packet.nodes.iter().find(|n| n.name == "antidupe").unwrap();
     let names: Vec<_> = tools
         .children

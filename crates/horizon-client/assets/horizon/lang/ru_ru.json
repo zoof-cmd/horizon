@@ -2,6 +2,8 @@
   "horizon.extras.header.world": "Мир",
   "horizon.extras.pregen": "Предгенерация чанков",
   "horizon.extras.pregen.tooltip": "Включает /pregen в ваших одиночных мирах и мирах по локальной сети. С включёнными читами используйте /pregen start, чтобы создать область до её исследования. Не включает команду на серверах, к которым вы подключаетесь.",
+  "horizon.extras.pregen_without_cheats": "Предгенерация без читов",
+  "horizon.extras.pregen_without_cheats.tooltip": "Разрешает /pregen в своём мире без читов. На гостей LAN и серверы не влияет.",
   "horizon.options.controller": "Геймпад",
   "horizon.options.three_d_skin_layers": "3D-слои скина",
   "horizon.options.vibration": "Вибрация",

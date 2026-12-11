@@ -20,13 +20,17 @@ impl Hub {
     /// tree `shared` built for the first of them.
     pub fn send_commands_shared(&self, i: usize, shared: &mut SharedTrees) {
         let g = &self.guests[i];
-        let packet = match shared.find(g) {
+        let pregen_open = crate::pregen::without_cheats()
+            && self.config.integrated
+            && self.singleplayer_owner == Some(g.uuid);
+        let packet = match shared.find(g, pregen_open) {
             Some(packet) => packet.clone(),
             None => {
                 let packet = self.player_commands_packet(g);
                 shared.built.push((
                     (
                         g.permission,
+                        pregen_open,
                         g.hidden_commands.clone(),
                         g.hidden_command_paths.clone(),
                     ),
@@ -49,7 +53,12 @@ impl Hub {
     /// The tree `g` is sent: its level's, without what the mods and the permission nodes took out.
     fn player_commands_packet(&self, g: &Guest) -> play::Commands {
         without_hidden(
-            self.commands_packet(g.permission),
+            self.commands_packet(
+                g.permission,
+                crate::pregen::without_cheats()
+                    && self.config.integrated
+                    && self.singleplayer_owner == Some(g.uuid),
+            ),
             &g.hidden_commands,
             &g.hidden_command_paths,
         )
@@ -93,15 +102,16 @@ fn without_hidden(
 /// never outlives a change to the commands.
 #[derive(Default)]
 pub struct SharedTrees {
-    built: Vec<((u8, Vec<String>, Vec<Vec<String>>), play::Commands)>,
+    built: Vec<((u8, bool, Vec<String>, Vec<Vec<String>>), play::Commands)>,
 }
 
 impl SharedTrees {
-    fn find(&self, g: &Guest) -> Option<&play::Commands> {
+    fn find(&self, g: &Guest, pregen_open: bool) -> Option<&play::Commands> {
         self.built
             .iter()
-            .find(|((permission, commands, paths), _)| {
+            .find(|((permission, open, commands, paths), _)| {
                 *permission == g.permission
+                    && *open == pregen_open
                     && *commands == g.hidden_commands
                     && *paths == g.hidden_command_paths
             })
