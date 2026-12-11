@@ -370,6 +370,7 @@ struct InteractTarget {
 
 /// The client world as seen by the vanilla block-behaviour library.
 struct GameLevel<'w> {
+    provenance_mint: Option<provenance_mint::MintHost<'w>>,
     cake_probe: bool,
     cake_requested: std::cell::Cell<bool>,
     cake_answer: Option<bool>,
@@ -1764,7 +1765,7 @@ struct Game<'a> {
     arrow_model: Option<horizon_client::mobs::Part>,
     bee_stinger_model: Option<horizon_client::mobs::Part>,
     tnts: horizon_client::join_seq::JoinList<tnt::PrimedTnt>,
-    hoppers: HashMap<(i32, i32, i32), machines::HopperState>,
+    hoppers: FxHashMap<(i32, i32, i32), machines::HopperState>,
     /// The open `host.transaction`s, innermost last (`transactions.rs`).
     transactions: transactions::OpenTransactions,
     /// Backing blocks whose contents notice is on the call stack, innermost last.
@@ -2076,6 +2077,8 @@ struct Game<'a> {
     save_after_guest_turn: Vec<commands::DeferredSaveAll>,
     /// Guests whose records are displaced by nested player swaps, outer first.
     lan_guest_swaps: Vec<u32>,
+    provenance_gone: Vec<lan_actions::Gone>,
+    provenance_finished_guests: Vec<u32>,
     /// Outer vehicle(s) displaced by nested guest turns, outer first.
     lan_outer_ridings: Vec<Option<u32>>,
     /// Guests whose turn a panic inside its swap left open inside another turn: that turn's
@@ -2222,6 +2225,18 @@ struct Game<'a> {
     wasm_dispatch_failures: std::rc::Rc<std::cell::Cell<u64>>,
 }
 use horizon_gameplay::dim::Dim;
+/// Keep a tracked stack's identity by placing all of it in one empty slot.
+fn place_whole_in_empty(inventory: &mut [Option<ItemStack>], max: u32, stack: &ItemStack) -> bool {
+    if stack.count > max {
+        return false;
+    }
+    let Some(slot) = inventory.iter_mut().take(36).find(|slot| slot.is_none()) else {
+        return false;
+    };
+    *slot = Some(stack.clone());
+    true
+}
+
 /// `Inventory.add` on a player's 36 slots (hotbar first) and off hand,
 /// `max` the stack's own maximum: onto equal stacks first
 /// (`getSlotWithRemainingSpace`: the selected slot, the off hand, then the
@@ -2236,6 +2251,13 @@ fn inventory_add(
     stack: &mut ItemStack,
 ) -> bool {
     if stack.count == 0 || &*stack.item == "minecraft:air" {
+        return false;
+    }
+    if stack.has_provenance() {
+        if !place_whole_in_empty(inventory, max, stack) {
+            return true;
+        }
+        stack.count = 0;
         return false;
     }
     let order = std::iter::once(selected)
@@ -2278,6 +2300,52 @@ fn inventory_add(
 #[cfg(test)]
 mod inventory_add_tests {
     use super::*;
+
+    #[test]
+    fn provenance_native_give_never_splits_or_merges_a_tracked_stack() {
+        use horizon_core::provenance::StackId;
+
+        let mut inventory = [const { None }; 36];
+        let mut offhand = None;
+        let mut source = ItemStack::new("minecraft:diamond", 65);
+        source.stack_id = StackId::from_raw(1);
+        inventory[0] = Some(ItemStack::new("minecraft:diamond", 60));
+        assert!(inventory_add(
+            &mut inventory,
+            &mut offhand,
+            0,
+            64,
+            &mut source
+        ));
+        assert_eq!(source.count, 65);
+        assert_eq!(source.stack_id.raw(), 1);
+        assert!(inventory[1..].iter().all(Option::is_none));
+
+        source.count = 4;
+        inventory[1..].fill(Some(ItemStack::new("minecraft:stone", 64)));
+        assert!(inventory_add(
+            &mut inventory,
+            &mut offhand,
+            0,
+            64,
+            &mut source
+        ));
+        assert_eq!(source.count, 4);
+        assert_eq!(source.stack_id.raw(), 1);
+        assert_eq!(inventory[0].as_ref().unwrap().count, 60);
+
+        inventory[1] = None;
+        assert!(!inventory_add(
+            &mut inventory,
+            &mut offhand,
+            0,
+            64,
+            &mut source
+        ));
+        assert_eq!(inventory[0].as_ref().unwrap().count, 60);
+        assert_eq!(inventory[1].as_ref().unwrap().stack_id.raw(), 1);
+        assert_eq!(inventory[1].as_ref().unwrap().count, 4);
+    }
 
     #[test]
     fn inventory_add_leaves_empty_stacks_out_of_slots() {
@@ -3110,6 +3178,7 @@ impl Game<'_> {
         let environment = self.res.environment_of(&self.dimension_type().id);
         let other_entities = entity::entity_lists_of!(self, without_carts);
         let mut level = GameLevel {
+            provenance_mint: provenance_mint::MintHost::new(self.lan.as_ref(), self.dim),
             cake_probe: false,
             cake_requested: std::cell::Cell::new(false),
             cake_answer: None,
@@ -5059,8 +5128,40 @@ impl Game<'_> {
         span("publish_boss_bars", || self.publish_boss_bars());
         // Minecraft.handleKeybinds: held use repeats only while no item is in
         // use (a raised shield or a drawn bow places and uses nothing).
+        // A native mod may inspect or replace the held buttons and the use
+        // delay before the repeat is decided (`client_click_input`).
+        let mut use_down = self.right;
         if window
-            && self.right
+            && self.screen == Screen::Playing
+            && self.title.is_none()
+            && self.sleeping.is_none()
+        {
+            let vanilla = mod_api::ClickInput {
+                miss_time: self.clicks.miss_time,
+                right_click_delay: self.clicks.right_click_delay,
+                use_delay: self.use_delay,
+                attack_clicks: 0,
+                use_clicks: 0,
+                attack_down: self.left,
+                use_down,
+            };
+            let mut input = None;
+            self.native_client_click_input(mod_api::__private::ClientClickInputCall {
+                held_repeat: true,
+                vanilla,
+                input: &mut input,
+            });
+            if let Some(input) = input {
+                use_down = input.use_down;
+                let (miss_time, use_delay, right_click_delay) =
+                    resolve_click_delays(vanilla, input);
+                self.clicks.miss_time = miss_time;
+                self.use_delay = use_delay;
+                self.clicks.right_click_delay = right_click_delay;
+            }
+        }
+        if window
+            && use_down
             && self.use_delay == 0
             && self.using.is_none()
             && self.screen == Screen::Playing
@@ -11966,7 +12067,7 @@ impl<'a> Game<'a> {
             arrow_model: prepared.arrow_model,
             bee_stinger_model: prepared.bee_stinger_model,
             tnts: Default::default(),
-            hoppers: HashMap::new(),
+            hoppers: Default::default(),
             transactions: Default::default(),
             block_entity_tick_key: None,
             block_entity_tick_items: None,
@@ -12128,6 +12229,8 @@ impl<'a> Game<'a> {
             lan_building_boxes: Default::default(),
             save_after_guest_turn: Vec::new(),
             lan_guest_swaps: Vec::new(),
+            provenance_gone: Vec::new(),
+            provenance_finished_guests: Vec::new(),
             lan_outer_ridings: Vec::new(),
             lan_interrupted_turns: Vec::new(),
             keep_owner_files: false,
@@ -12249,9 +12352,11 @@ pub use launch_api::{UsageError, exit_code};
 pub(crate) fn run_with(
     options: Options,
     native: horizon_mod_package::runtime::Runtime,
+    packages: horizon_mod_package::selection::StartupPackages,
 ) -> Result<()> {
     let mut options = Options::read(options)?;
     options.mods.native = Arc::new(native);
+    options.mods.startup_packages = Some(Arc::new(packages));
     if options.execution_role == execution_role::ExecutionRole::DedicatedServer
         && !dedicated::preflight(&mut options)?
     {
@@ -12368,10 +12473,12 @@ pub(crate) fn run_with(
         log::warn!("Mod dimensions already installed; keeping the first table");
     }
     // Their chunk generators and biome sources, which those levels' and the packs' stems name,
-    // and density function types, which the packs' density JSON names.
+    // and density function types, which the packs' density JSON names, and feature types, which
+    // the packs' features name.
     native_chunk_generator::install();
     native_biome_source::install();
     native_density_function::install();
+    native_feature_types::install();
     mods::register_components(&vanilla_root)?;
     mods::register_standalone_models(options.execution_role);
     mods::register_layer_definitions(options.execution_role, &vanilla_root);
@@ -12390,6 +12497,9 @@ pub(crate) fn run_with(
     // Minecraft.<init>: read the last start's flag, then mark this one as not
     // finished until onGameLoadFinished. A dedicated server has no options.txt.
     if options.execution_role.is_client() {
+        if !Game::options_path().exists() {
+            FIRST_LAUNCH.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if unclean_start_recovery(&mut early_settings) {
             log::warn!(
                 "Detected unexpected shutdown during last game startup: resetting fullscreen mode and MSAA"
@@ -12753,6 +12863,90 @@ mod hud_vertex_tests {
         );
         assert!(batch.vertices.is_empty());
         assert!(batch.vertices.capacity() >= capacity);
+    }
+}
+
+static FIRST_LAUNCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn take_first_launch() -> bool {
+    FIRST_LAUNCH.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Resolve `(miss_time, use_delay, right_click_delay)` from a `client_click_input`
+/// replacement, keeping `use_delay` and `right_click_delay` synchronized
+/// (`use_delay` takes precedence if both differ from `vanilla`).
+pub(crate) fn resolve_click_delays(
+    vanilla: mod_api::ClickInput,
+    adjusted: mod_api::ClickInput,
+) -> (i32, u32, i32) {
+    let effective_use_delay = if adjusted.use_delay != vanilla.use_delay {
+        adjusted.use_delay
+    } else if adjusted.right_click_delay != vanilla.right_click_delay {
+        u32::try_from(adjusted.right_click_delay.max(0)).unwrap_or(u32::MAX)
+    } else {
+        adjusted.use_delay
+    };
+    let right_click_delay = i32::try_from(effective_use_delay).unwrap_or(i32::MAX);
+    (adjusted.miss_time, effective_use_delay, right_click_delay)
+}
+
+#[cfg(test)]
+mod click_delay_tests {
+    use super::resolve_click_delays;
+
+    fn base_input() -> mod_api::ClickInput {
+        mod_api::ClickInput {
+            miss_time: 0,
+            right_click_delay: 4,
+            use_delay: 4,
+            attack_clicks: 0,
+            use_clicks: 0,
+            attack_down: false,
+            use_down: false,
+        }
+    }
+
+    #[test]
+    fn resolve_click_delays_syncs_right_click_delay_and_use_delay() {
+        let vanilla = base_input();
+
+        // Mod changes only `right_click_delay` -> syncs into `use_delay` (clamping negatives).
+        let only_rcd = mod_api::ClickInput {
+            miss_time: 7,
+            right_click_delay: 1,
+            ..vanilla
+        };
+        assert_eq!(resolve_click_delays(vanilla, only_rcd), (7, 1, 1));
+
+        let negative_rcd = mod_api::ClickInput {
+            right_click_delay: -3,
+            ..vanilla
+        };
+        assert_eq!(resolve_click_delays(vanilla, negative_rcd), (0, 0, 0));
+
+        // Mod changes only `use_delay` -> syncs into `right_click_delay` (saturating to i32::MAX).
+        let only_ud = mod_api::ClickInput {
+            use_delay: 2,
+            ..vanilla
+        };
+        assert_eq!(resolve_click_delays(vanilla, only_ud), (0, 2, 2));
+
+        let huge_ud = mod_api::ClickInput {
+            use_delay: u32::MAX,
+            ..vanilla
+        };
+        assert_eq!(
+            resolve_click_delays(vanilla, huge_ud),
+            (0, u32::MAX, i32::MAX)
+        );
+
+        // When both change, `use_delay` takes precedence.
+        let both = mod_api::ClickInput {
+            right_click_delay: 9,
+            use_delay: 0,
+            ..vanilla
+        };
+        assert_eq!(resolve_click_delays(vanilla, both), (0, 0, 0));
     }
 }
 

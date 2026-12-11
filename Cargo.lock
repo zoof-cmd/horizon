@@ -2398,6 +2398,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-chat-filter",
@@ -2492,6 +2493,7 @@ dependencies = [
  "horizon-hooks",
  "horizon-mod-api-macros",
  "horizon-theme",
+ "horizon-threads",
  "log",
  "png",
  "winit",
@@ -2514,6 +2516,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-client-core",
@@ -2674,6 +2677,7 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
  "ureq",
 ]
 
@@ -2934,6 +2938,7 @@ dependencies = [
 name = "horizon-mod-host"
 version = "0.1.0"
 dependencies = [
+ "horizon-antidupe",
  "horizon-client",
  "horizon-engine-slots",
  "horizon-guest-stack",
@@ -3131,6 +3136,7 @@ dependencies = [
  "horizon-official-servers",
  "horizon-perf-share",
  "horizon-platform",
+ "horizon-pregen",
  "horizon-theme",
  "log",
  "winresource",
@@ -3251,6 +3257,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-pregen"
+version = "0.1.0"
+dependencies = [
+ "horizon-hooks",
+ "horizon-platform",
+]
+
+[[package]]
 name = "horizon-prepare"
 version = "0.1.0"
 dependencies = [
@@ -3356,6 +3370,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-core",
  "horizon-platform",
  "horizon-server-files",
@@ -3394,6 +3409,9 @@ dependencies = [
 [[package]]
 name = "horizon-system"
 version = "0.1.0"
+dependencies = [
+ "horizon-threads",
+]
 
 [[package]]
 name = "horizon-telemetry"
@@ -3437,6 +3455,7 @@ dependencies = [
  "flate2",
  "horizon-assets",
  "horizon-core",
+ "horizon-mod-api-macros",
  "horizon-threads",
  "indexmap",
  "libm",
