@@ -1,0 +1,6 @@
+cargo fmt --all -- --check 2>&1 | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo clippy --profile fast --locked -p horizon-client -p horizon-client-render -p horizon-mod-wasm --all-targets 2>&1 | grep -E "^(error)|^\s+-->" | head -60; test ${PIPESTATUS[0]} -eq 0
+cargo test --profile fast --locked -p horizon-client --lib --bins -- saves_guests_on_autosave autosave loading_frame_due_paces_to_60fps unclean_start_recovery_resets_msaa4x pad fullbright pregen 2>&1 | grep -E "^test .*FAILED|panicked|test result|^error" | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo test --profile fast --locked -p horizon-mod-wasm --lib 2>&1 | grep -E "^test .*FAILED|panicked|test result|^error" | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo test --profile fast --locked -p horizon-client-render --lib -- sprites texture_budget world_post graphics fsr touch frame_gen extras 2>&1 | grep -E "^test .*FAILED|panicked|test result|^error" | head -40
+rustup target add aarch64-linux-android && cargo install cargo-ndk --locked && export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}" CARGO_PROFILE_DEV_DEBUG=0 && cargo ndk -t arm64-v8a -P 26 build --locked -p meridian-android 2>&1 | grep -E "^(warning|error)|^\s+-->|Finished" | head -60; test ${PIPESTATUS[0]} -eq 0
