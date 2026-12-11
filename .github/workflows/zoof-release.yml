@@ -33,6 +33,9 @@ jobs:
     name: Signed Android ARM64 APK
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    # Test branches have no signing secrets. The job would fail there and GitHub would cancel the
+    # SDK jobs those branches exist to try out, so it is skipped and `create release` stays skipped.
+    if: ${{ !startsWith(github.ref, 'refs/heads/test/') }}
     permissions:
       contents: read
     steps:
@@ -368,8 +371,23 @@ jobs:
           toolchain: ${{ steps.rust.outputs.version }}
       - name: ALSA and udev headers, Python 3.11 (tomllib)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev python3.11
+      - name: The runner's cores and memory
+        run: |
+          nproc
+          grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo
+          free -h
       - name: Build the prebuilt game
-        run: python3.11 tools/prebuilt_game.py build prebuilt
+        # The staging pass is the build's memory peak: sample it, so a failed run says what it
+        # needed instead of only that an allocation failed.
+        run: |
+          ( while :; do ps -eo rss=,comm= | grep -E 'horizon-stage|cargo|rustc' | sort -n | tail -3; sleep 15; done ) > /tmp/mem.log 2>&1 &
+          monitor=$!
+          status=0
+          python3.11 tools/prebuilt_game.py build prebuilt || status=$?
+          kill "$monitor" 2>/dev/null || true
+          echo "Peak sample lines (RSS KiB, name):"
+          sort -n /tmp/mem.log | tail -5
+          exit "$status"
       - name: Smoke test a starter mod against it
         run: python3.11 tools/prebuilt_game.py smoke prebuilt
       - name: Archive
@@ -405,8 +423,8 @@ jobs:
       - name: Configure pagefile
         uses: al-cheb/configure-pagefile-action@a3b6ebd6b634da88790d9c58d4b37a7f4a7b8708 # v1.4
         with:
-          minimum-size: 16GB
-          maximum-size: 32GB
+          minimum-size: 32GB
+          maximum-size: 64GB
           disk-root: 'C:'
       - name: Read Rust version
         id: rust
@@ -420,8 +438,23 @@ jobs:
       - name: Exact compiler host
         run: |
           rustc -vV | grep -Fx "host: x86_64-pc-windows-gnu"
+      - name: The runner's cores and memory
+        run: |
+          echo "cores=$NUMBER_OF_PROCESSORS"
+          powershell -NoProfile -Command "Get-CimInstance Win32_PageFileUsage | Format-List Name,AllocatedBaseSize,CurrentUsage,PeakUsage"
+          powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem) | Format-List TotalVisibleMemorySize,FreePhysicalMemory,TotalVirtualMemorySize,FreeVirtualMemory"
       - name: Build the prebuilt game
-        run: python tools/prebuilt_game.py build prebuilt
+        # The staging pass is the build's memory peak: sample it, so a failed run says what it
+        # needed instead of only that an allocation failed.
+        run: |
+          ( while :; do powershell -NoProfile -Command "Get-Process horizon-stage,cargo,rustc -ErrorAction SilentlyContinue | ForEach-Object { '{0} {1}' -f [int](\$_.WorkingSet64/1MB), \$_.ProcessName }" >> mem.log 2>&1; sleep 15; done ) &
+          monitor=$!
+          status=0
+          python tools/prebuilt_game.py build prebuilt || status=$?
+          kill "$monitor" 2>/dev/null || true
+          echo "Peak sample lines (MiB, name):"
+          sort -n mem.log | tail -5
+          exit "$status"
       - name: Smoke test a starter mod against it
         run: python tools/prebuilt_game.py smoke prebuilt
       - name: Archive
