@@ -304,7 +304,22 @@ fn surface_diff(args: &[PathBuf]) -> ! {
     std::process::exit(i32::from(failed))
 }
 
+/// The staging walks deeply nested syntax trees recursively. Windows gives the main thread 1 MiB of
+/// stack (Linux 8 MiB), which the walk overflows, so it runs on a thread with room to spare.
+const STACK: usize = 512 << 20;
+
 fn main() {
+    let worker = std::thread::Builder::new()
+        .name("horizon-stage".into())
+        .stack_size(STACK)
+        .spawn(run)
+        .expect("spawn the staging thread");
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn run() {
     // The uses scan parses in a child, this program started again: run its part and exit.
     let entry = mod_surface::child::child_entry();
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
