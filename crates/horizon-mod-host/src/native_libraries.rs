@@ -21,15 +21,30 @@ struct Library {
     identity: String,
 }
 
+fn identity_refusal(id: &str, identity: &str, game: &str, rustc: &str) -> Option<String> {
+    let built = identity.split_whitespace().next();
+    let compiler = identity.split_whitespace().last();
+    if built != Some(game) {
+        Some(format!(
+            "mod {id}: incompatible build identity: built for another game build ({}), this game is {game}. The game did not start. Rebuild it in the launcher (Settings > Native mods).",
+            built.unwrap_or("unknown")
+        ))
+    } else if compiler != Some(rustc) {
+        Some(format!(
+            "mod {id}: incompatible build identity: built with Rust {}, this game uses Rust {rustc}. The game did not start. Rebuild it in the launcher (Settings > Native mods).",
+            compiler.unwrap_or("unknown")
+        ))
+    } else {
+        None
+    }
+}
+
 fn verify(folder: &Path, libraries: &[Library]) -> Result<(), String> {
     for library in libraries {
-        if library.identity.split_whitespace().next() != Some(GAME_BUILD_ID)
-            || library.identity.split_whitespace().last() != Some(RUSTC_VERSION)
+        if let Some(reason) =
+            identity_refusal(&library.id, &library.identity, GAME_BUILD_ID, RUSTC_VERSION)
         {
-            return Err(format!(
-                "mod {}: incompatible build identity {:?}; game {GAME_BUILD_ID} rustc {RUSTC_VERSION}",
-                library.id, library.identity
-            ));
+            return Err(reason);
         }
         // File names are untrusted build-record input, not paths outside this installation.
         if Path::new(&library.file).components().count() != 1
@@ -175,6 +190,15 @@ pub fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identity_message_distinguishes_game_and_compiler() {
+        let game = identity_refusal("example", "old example 1 rust-a", "new", "rust-a").unwrap();
+        assert!(game.contains("old") && game.contains("new") && game.contains("Rebuild"));
+        let rust = identity_refusal("example", "new example 1 rust-a", "new", "rust-b").unwrap();
+        assert!(rust.contains("rust-a") && rust.contains("rust-b") && rust.contains("Rust"));
+        assert!(identity_refusal("example", "new example 1 rust-b", "new", "rust-b").is_none());
+        assert!(identity_refusal("example", "", "new", "rust-b").unwrap().contains("unknown"));
+    }
     #[test]
     fn hash_phase_refuses_missing_corrupt_and_traversal_by_mod_name() {
         let folder = std::env::temp_dir().join(format!("native-hash-{}", std::process::id()));

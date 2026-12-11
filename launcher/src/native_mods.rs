@@ -45,7 +45,7 @@ pub mod sdk_cache;
 pub mod headless;
 
 pub use isolate::{LeftOut, Why};
-pub use picker::{Route, Routes};
+pub use picker::{reason_text, Reason, Route, Routes};
 pub use prebuilt::{compiling as compiling_mod, Refusal};
 pub use registry_inventory::Inventory as RegistryInventory;
 
