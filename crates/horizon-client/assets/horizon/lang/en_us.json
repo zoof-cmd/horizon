@@ -11,6 +11,8 @@
   "horizon.extras.header.world": "World",
   "horizon.extras.pregen": "Chunk pregeneration",
   "horizon.extras.pregen.tooltip": "Enables /pregen in your single-player and LAN worlds. With cheats enabled, use /pregen start to generate an area before exploring it. Does not enable the command on servers you join.",
+  "horizon.extras.pregen_without_cheats": "Pregeneration without cheats",
+  "horizon.extras.pregen_without_cheats.tooltip": "Lets you run /pregen in your own world without cheats. LAN guests and servers are not affected.",
   "horizon.options.controller": "Controller",
   "horizon.options.three_d_skin_layers": "3D Skin Layers",
   "horizon.options.better_grass": "Better Grass",

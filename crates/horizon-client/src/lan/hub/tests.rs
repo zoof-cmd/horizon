@@ -757,6 +757,7 @@ fn guest_rule_tree_comes_from_session_registry() {
         &serde_json::Value::Null,
         &[crate::gamerules::MINECART_IMPROVEMENTS.to_owned()],
         &hub.rule_registry,
+        false,
     );
     let root = enabled.nodes.iter().find(|n| n.name == "gamerule").unwrap();
     let names: Vec<_> = root
@@ -777,7 +778,7 @@ fn guest_rule_tree_comes_from_session_registry() {
     expected.sort();
     assert_eq!(names, expected);
     assert!(
-        !hub.commands_packet(0)
+        !hub.commands_packet(0, false)
             .nodes
             .iter()
             .any(|n| n.name == "gamerule")

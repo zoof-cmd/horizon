@@ -12,6 +12,7 @@ use std::sync::Mutex;
 
 /// The setting's key in `horizon-extras.txt`, as the engine's extras wrote it.
 const KEY: &str = "pregen";
+const WITHOUT_CHEATS_KEY: &str = "pregenWithoutCheats";
 const LABEL: &str = "horizon.extras.pregen";
 const ABOUT: &str = "horizon.extras.pregen.tooltip";
 
@@ -22,23 +23,29 @@ pub static HOOKS: Pregen = Pregen {
 };
 
 pub struct Pregen {
-    seats: Mutex<Vec<bool>>,
+    seats: Mutex<Vec<(bool, bool)>>,
 }
 
 impl Pregen {
     /// The `pregen` setting of the player whose turn it is.
     pub fn set_enabled(&self, on: bool) {
-        self.with(|s| *s = on);
+        self.with(|s| s.0 = on);
     }
     /// Whether the player whose turn it is has it on.
     pub fn enabled(&self) -> bool {
-        self.with(|s| *s)
+        self.with(|s| s.0)
     }
-    fn with<T>(&self, f: impl FnOnce(&mut bool) -> T) -> T {
+    pub fn set_without_cheats(&self, on: bool) {
+        self.with(|s| s.1 = on);
+    }
+    pub fn without_cheats(&self) -> bool {
+        self.with(|s| s.1)
+    }
+    fn with<T>(&self, f: impl FnOnce(&mut (bool, bool)) -> T) -> T {
         let mut seats = self.seats.lock().unwrap_or_else(|e| e.into_inner());
         let i = seat();
         if seats.len() <= i {
-            seats.resize(i + 1, false);
+            seats.resize(i + 1, (false, false));
         }
         f(&mut seats[i])
     }
@@ -47,6 +54,9 @@ impl Pregen {
 impl Hooks for Pregen {
     fn pregen_command(&self) -> bool {
         self.enabled()
+    }
+    fn pregen_without_cheats(&self) -> bool {
+        self.without_cheats()
     }
 }
 
@@ -61,21 +71,34 @@ impl Store for Setting {
         "horizon-extras.txt"
     }
     fn owns(&self, key: &str) -> bool {
-        key == KEY
+        key == KEY || key == WITHOUT_CHEATS_KEY
     }
     fn defaults(&self) {
         HOOKS.set_enabled(false);
+        HOOKS.set_without_cheats(false);
     }
-    fn load(&self, _key: &str, value: &str) {
+    fn load(&self, key: &str, value: &str) {
         if let Ok(on) = value.parse() {
-            HOOKS.set_enabled(on);
+            match key {
+                KEY => HOOKS.set_enabled(on),
+                WITHOUT_CHEATS_KEY => HOOKS.set_without_cheats(on),
+                _ => {}
+            }
         }
     }
     fn save(&self, line: &mut dyn FnMut(&str, &str)) {
         line(KEY, if HOOKS.enabled() { "true" } else { "false" });
+        line(
+            WITHOUT_CHEATS_KEY,
+            if HOOKS.without_cheats() {
+                "true"
+            } else {
+                "false"
+            },
+        );
     }
     fn is_default(&self) -> bool {
-        !HOOKS.enabled()
+        !HOOKS.enabled() && !HOOKS.without_cheats()
     }
 }
 
@@ -99,14 +122,26 @@ impl Page for Section {
             label: LABEL,
             on: HOOKS.enabled(),
         });
+        rows.push(Row::Toggle {
+            label: "horizon.extras.pregen_without_cheats",
+            on: HOOKS.without_cheats(),
+        });
     }
     fn act(&self, row: usize, act: Act) {
-        if row == 0 && matches!(act, Act::Press | Act::PressBack) {
-            HOOKS.set_enabled(!HOOKS.enabled());
+        if matches!(act, Act::Press | Act::PressBack) {
+            match row {
+                0 => HOOKS.set_enabled(!HOOKS.enabled()),
+                1 => HOOKS.set_without_cheats(!HOOKS.without_cheats()),
+                _ => {}
+            }
         }
     }
-    fn tooltip(&self, _row: usize) -> Option<Label> {
-        Some(Label::Key(ABOUT))
+    fn tooltip(&self, row: usize) -> Option<Label> {
+        match row {
+            0 => Some(Label::Key(ABOUT)),
+            1 => Some(Label::Key("horizon.extras.pregen_without_cheats.tooltip")),
+            _ => None,
+        }
     }
 }
 
@@ -130,12 +165,24 @@ mod tests {
             label: "horizon.extras.pregen",
             on: true,
         };
-        assert_eq!(rows, [shown]);
+        assert_eq!(
+            rows,
+            [
+                shown,
+                Row::Toggle {
+                    label: "horizon.extras.pregen_without_cheats",
+                    on: false,
+                }
+            ]
+        );
         SECTION.act(0, Act::Press);
         assert!(!HOOKS.pregen_command());
+        SECTION.act(1, Act::Press);
+        assert!(HOOKS.pregen_without_cheats());
         let mut saved = Vec::new();
         SETTING.save(&mut |key, value| saved.push(format!("{key}:{value}")));
-        assert_eq!(saved, ["pregen:false"]);
+        assert_eq!(saved, ["pregen:false", "pregenWithoutCheats:true"]);
+        SECTION.act(1, Act::Press);
         SETTING.load("pregen", "true");
         set_seat(0);
         assert!(!HOOKS.enabled(), "P1 keeps its own");

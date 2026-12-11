@@ -147,11 +147,20 @@ impl Game<'_> {
         &mut self,
         c: GuestCommand,
     ) -> Option<(bool, Vec<horizon_client::text::Text>)> {
+        let owner = self.lan.as_ref().is_some_and(|host| {
+            host.hub.config.integrated
+                && host
+                    .hub
+                    .guest(c.conn)
+                    .is_some_and(|g| host.hub.singleplayer_owner == Some(g.uuid))
+        });
+        let permission =
+            horizon_client::pregen::effective_permission(c.permission, owner, &c.command);
         let swap = self.enter_guest(c.conn)?;
         let (mut ok, mut lines) = self.in_entered_turn(swap, |game| {
             game.chat_capture = Some(Vec::new());
-            let level = std::mem::replace(&mut game.ui.registries.permission, c.permission);
-            let ok = if game.perform_native_command(c.conn, c.permission, &c.command) {
+            let level = std::mem::replace(&mut game.ui.registries.permission, permission);
+            let ok = if game.perform_native_command(c.conn, permission, &c.command) {
                 true
             } else if c.quiet {
                 game.run_command_quietly(&c.command)
