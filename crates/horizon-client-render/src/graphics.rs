@@ -1837,6 +1837,7 @@ mod tests {
             ),
             safe_start: Some("Dx12 10de:25a9 NVIDIA GeForce RTX 2050; ; 32.0.16.2124".into()),
             battery: true,
+            thermal_fps: true,
             shadow_cache: true,
             shadow_quality: 1.5,
             max_shadow_distance: 24,
