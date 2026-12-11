@@ -1,0 +1,35 @@
+name: Publish verified offline-signed Nightly
+on:
+  push:
+    branches: [publish/nightly-927c871]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: zoof-cmd/horizon
+      TAG: nightly-2026-12-11-927c871
+    steps:
+      - name: Assemble and verify release
+        run: |
+          set -euo pipefail
+          release="repos/$GH_REPO/releases/477922751"
+          gh api "$release" | jq -e --arg tag "$TAG" '.draft and (.tag_name == $tag)'
+          gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/864575619" > signed-payload.zip
+          unzip -p signed-payload.zip armorizon-release-arm64-v8a.apk > armorizon-release-arm64-v8a.apk
+          unzip -p armorizon-release-arm64-v8a.apk lib/arm64-v8a/libarmorizon.so > libarmorizon.so
+          printf '%s\n' \
+            'c0eb0e1bd6ca4e0364003694454d5ab42b333830cde65d9202aae4619863ea2b  armorizon-release-arm64-v8a.apk' \
+            '43c405395910ccad93a9736e460f114cf1492782ffa8574e4736dd7048aa16a8  libarmorizon.so' \
+            '0f5f0d174f245061b9f6da03b6ab68e53e430778974c9b34ff237d07f48c7236  horizon-windows-x64.zip' \
+            'f9f6fe3576938ab1c550587f45b0f9ba27a13b35bd823714942a61e6bc8a675e  horizon-linux-x86_64.tar.gz' \
+            'b8e8a5faeb031b41b9bc4ebe793c1c621c72eeb4d49f34e6bd82afaf726bac3f  horizon-source.tar.gz' > SHA256SUMS
+          sha256sum -c SHA256SUMS --ignore-missing
+          gh api "$release/assets" | jq -er '.[] | select(.name|test("^horizon-")) | (.digest | sub("^sha256:";""))+"  "+.name' | sort > got
+          grep ' horizon-' SHA256SUMS | sort | diff - got
+          gh release upload "$TAG" -R "$GH_REPO" armorizon-release-arm64-v8a.apk libarmorizon.so SHA256SUMS --clobber
+          gh release delete-asset "$TAG" signed-payload.zip -R "$GH_REPO" --yes
+          gh api -X PATCH "$release" -F draft=false -F prerelease=false -f make_latest=true --jq '.html_url'
