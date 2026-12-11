@@ -1,0 +1,2 @@
+RUSTFLAGS="-D warnings" cargo check --profile fast --locked -p horizon-mod-host -p horizon-official --lib --keep-going 2>&1 | grep -E "^(error|warning)|^\s+-->" | head -80; test ${PIPESTATUS[0]} -eq 0
+cd launcher && cargo test --locked -- reason identity native_mods 2>&1 | grep -E "^test .*FAILED|panicked|test result|^error|rust-lld" | head -40; test ${PIPESTATUS[0]} -eq 0
