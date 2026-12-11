@@ -1482,7 +1482,11 @@ fn scaled_pixels_dispatches_match_the_shader_bounds() {
              dispatch = \"{dispatch}\"\nworkgroup = [2, 2, 1]\nwrites = [\"hit\"]\n\
              [[post]]\nfile = \"l.wgsl\"\nreads = [\"hit\"]\n"
         );
-        computes(&manifest, &files, &[([1, 1], [3, 5], [sum / 32.0, 0.0, 0.0])]);
+        computes(
+            &manifest,
+            &files,
+            &[([1, 1], [3, 5], [sum / 32.0, 0.0, 0.0])],
+        );
     }
 }
 

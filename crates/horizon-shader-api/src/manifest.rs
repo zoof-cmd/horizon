@@ -938,7 +938,10 @@ impl Manifest {
         }
         for (i, requirement) in raw.requires.iter().enumerate() {
             if raw.requires[..i].contains(requirement) {
-                return Err(err(format!("duplicate requires entry {:?}", requirement.name())));
+                return Err(err(format!(
+                    "duplicate requires entry {:?}",
+                    requirement.name()
+                )));
             }
         }
         let blend = match raw.frame.as_ref().and_then(|f| f.blend.as_deref()) {

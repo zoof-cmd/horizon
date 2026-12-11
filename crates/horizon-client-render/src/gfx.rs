@@ -787,14 +787,14 @@ pub(crate) mod upload;
 mod upload_retry;
 use upload_retry::UploadRetries;
 pub mod cube_capture;
+#[allow(dead_code)]
+mod hiz;
 mod view;
 mod view_sections;
 mod visbuffer;
 mod wgsl_prefix;
 mod world_handover;
 mod world_post;
-#[allow(dead_code)]
-mod hiz;
 pub mod world_primitives;
 mod world_views;
 

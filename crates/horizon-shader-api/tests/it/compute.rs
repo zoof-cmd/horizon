@@ -32,8 +32,14 @@ fn scaled_pixel_dispatches_match_scaled_textures_and_validate_wgsl() {
         assert_eq!(expected.cells([3, 5]), extent);
         assert_eq!(expected.cells([1, 1]), [1, 1, 1]);
         let files = [
-            ("c.wgsl", "fn compute(input: ComputeInput) { if input.in_bounds { textureStore(tex, vec2<i32>(input.cell.xy), vec4<f32>(1.0)); } }\n"),
-            ("last.wgsl", "fn post(input: PostInput) -> vec4<f32> { return input.color; }\n"),
+            (
+                "c.wgsl",
+                "fn compute(input: ComputeInput) { if input.in_bounds { textureStore(tex, vec2<i32>(input.cell.xy), vec4<f32>(1.0)); } }\n",
+            ),
+            (
+                "last.wgsl",
+                "fn post(input: PostInput) -> vec4<f32> { return input.color; }\n",
+            ),
         ];
         check(&pack(&manifest, &files)).unwrap();
     }

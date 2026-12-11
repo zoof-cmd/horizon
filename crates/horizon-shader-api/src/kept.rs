@@ -214,10 +214,10 @@ impl TryFrom<toml::Value> for Dispatch {
             toml::Value::String(s) if s == "pixels" => Ok(Dispatch::Pixels),
             toml::Value::String(s) if s == "pixels_half" => Ok(Dispatch::PixelsHalf),
             toml::Value::String(s) if s == "pixels_quarter" => Ok(Dispatch::PixelsQuarter),
-            v => v
-                .try_into()
-                .map(Dispatch::Cells)
-                .map_err(|_| "dispatch is \"pixels\", \"pixels_half\", \"pixels_quarter\" or [x, y, z] cells".into()),
+            v => v.try_into().map(Dispatch::Cells).map_err(|_| {
+                "dispatch is \"pixels\", \"pixels_half\", \"pixels_quarter\" or [x, y, z] cells"
+                    .into()
+            }),
         }
     }
 }
