@@ -13,7 +13,7 @@ pub(super) fn adreno_vulkan(info: &wgpu::AdapterInfo) -> bool {
 /// What these paths' pipelines of `terrain.wgsl` share. Unlike `Renderer::new`'s own, they may
 /// fail: the frame then keeps the usual pipeline.
 #[derive(Clone, Copy)]
-pub(super) struct TerrainModule<'a> {
+pub struct TerrainModule<'a> {
     pub kept: &'a super::reuse::On<'a>,
     pub shader: &'a wgpu::ShaderModule,
     pub format: wgpu::TextureFormat,
