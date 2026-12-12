@@ -65,10 +65,12 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/apk"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" armorizon-release-arm64-v8a-unsigned.apk libarmorizon.so --clobber
+          # --repo: gh reads no git repository from the temporary build folder.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
+              armorizon-release-arm64-v8a-unsigned.apk libarmorizon.so --clobber
           else
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
               --title "Unsigned Android ${{ github.sha }}" \
               --notes "Not a release: the unsigned APK for offline signing. Delete once signed." \
               armorizon-release-arm64-v8a-unsigned.apk libarmorizon.so
