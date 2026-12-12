@@ -615,7 +615,11 @@ jobs:
   release:
     name: create release
     needs: [android, build, source, sdk, sdk-windows]
-    if: always() && needs.android.result == 'success' && needs.build.result == 'success' && needs.source.result == 'success'
+    # A test branch publishes its build without Android (the APK job is skipped there); a nightly
+    # from main is only a nightly with its APK.
+    if: >-
+      always() && needs.build.result == 'success' && needs.source.result == 'success'
+      && (github.ref != 'refs/heads/main' || needs.android.result == 'success')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
@@ -653,9 +657,13 @@ jobs:
       - name: Generate SHA256SUMS
         run: |
           cd dist
-          unzip -p armorizon-release-arm64-v8a.apk lib/arm64-v8a/libarmorizon.so > libarmorizon.so
-          test -s libarmorizon.so
-          sha256sum armorizon-release-arm64-v8a.apk libarmorizon.so horizon-linux-x86_64.tar.gz horizon-windows-x64.zip horizon-source.tar.gz > SHA256SUMS
+          FILES=(horizon-linux-x86_64.tar.gz horizon-windows-x64.zip horizon-source.tar.gz)
+          if [ -f armorizon-release-arm64-v8a.apk ]; then
+            unzip -p armorizon-release-arm64-v8a.apk lib/arm64-v8a/libarmorizon.so > libarmorizon.so
+            test -s libarmorizon.so
+            FILES=(armorizon-release-arm64-v8a.apk libarmorizon.so "${FILES[@]}")
+          fi
+          sha256sum "${FILES[@]}" > SHA256SUMS
           for f in horizon-sdk-*.tar.gz; do if [ -f "$f" ]; then sha256sum "$f" >> SHA256SUMS; fi; done
           # Add SDK assets if present
           if [ -f sdk.json ]; then
@@ -693,6 +701,8 @@ jobs:
           SDK_ASSETS: ${{ steps.sdk_assets.outputs.assets }}
         run: |
           cd dist
+          APK_ASSETS=()
+          [ -f armorizon-release-arm64-v8a.apk ] && APK_ASSETS=(armorizon-release-arm64-v8a.apk libarmorizon.so)
           if [ "${GITHUB_REF_NAME}" = "main" ]; then
             KIND=(--latest); NOTES="Nightly build from commit ${GITHUB_SHA:0:7}"
           else
@@ -703,10 +713,9 @@ jobs:
             --title "$TITLE" --notes "$NOTES" \
             horizon-linux-x86_64.tar.gz \
             horizon-windows-x64.zip \
-            armorizon-release-arm64-v8a.apk \
-            libarmorizon.so \
             horizon-source.tar.gz \
             SHA256SUMS \
+            ${APK_ASSETS[@]+"${APK_ASSETS[@]}"} \
             $SDK_ASSETS
         shell: bash
       - name: Release skipped (tag exists)
