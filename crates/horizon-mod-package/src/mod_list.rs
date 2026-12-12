@@ -19,6 +19,18 @@ pub const DIR: &str = "horizon-mods";
 pub const NATIVE_DIR: &str = "horizon-native-mods";
 /// Why a native mod installed in [`NATIVE_DIR`] doesn't run in this game.
 pub const NOT_BUILT: &str = "Installed, not built into this game: build the game with it in the launcher (Settings > Native mods), then play the instance that build is in.";
+/// A native-only package cannot run in the Android game host.
+pub const ANDROID_NATIVE_UNSUPPORTED: &str =
+    "Native mods aren't supported on Android yet; content and Wasm mods work.";
+
+/// Select the platform-specific refusal without affecting content or Wasm packages.
+pub fn android_native_refusal(
+    is_android: bool,
+    has_native: bool,
+    has_wasm: bool,
+) -> Option<&'static str> {
+    (is_android && has_native && !has_wasm).then_some(ANDROID_NATIVE_UNSUPPORTED)
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModList {
@@ -439,17 +451,20 @@ impl ModList {
     }
     pub fn is_on(&self, i: usize) -> bool {
         self.installed.get(i).is_some_and(|m| {
-            m.dev
-                || if m.native.is_some() {
-                    !self.disabled.contains(&m.id)
-                } else {
-                    self.enabled.contains(&m.id)
-                }
+            m.problem.as_deref() != Some(ANDROID_NATIVE_UNSUPPORTED)
+                && (m.dev
+                    || if m.native.is_some() {
+                        !self.disabled.contains(&m.id)
+                    } else {
+                        self.enabled.contains(&m.id)
+                    })
         })
     }
     /// Turn the installed mod `id` on (nothing when it isn't installed).
     pub fn turn_on(&mut self, id: &str) {
-        let Some(m) = self.installed.iter().find(|m| m.id == id && !m.dev) else {
+        let Some(m) = self.installed.iter().find(|m| {
+            m.id == id && !m.dev && m.problem.as_deref() != Some(ANDROID_NATIVE_UNSUPPORTED)
+        }) else {
             return;
         };
         self.disabled.remove(&m.id);
@@ -459,7 +474,11 @@ impl ModList {
     /// line says `false` when off, so that the launcher's next build leaves
     /// it out, and `true` when on again.
     pub fn toggle(&mut self, i: usize) {
-        let Some(m) = self.installed.get(i).filter(|m| !m.dev) else {
+        let Some(m) = self
+            .installed
+            .get(i)
+            .filter(|m| !m.dev && m.problem.as_deref() != Some(ANDROID_NATIVE_UNSUPPORTED))
+        else {
             return;
         };
         if m.native.is_some() {
@@ -481,6 +500,37 @@ impl ModList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_native_only_refusal_and_switch() {
+        assert_eq!(
+            android_native_refusal(true, true, false),
+            Some(ANDROID_NATIVE_UNSUPPORTED)
+        );
+        for (android, native, wasm) in [
+            (false, true, false),
+            (true, false, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
+            assert_eq!(android_native_refusal(android, native, wasm), None);
+        }
+        let mut list = ModList::default();
+        list.installed.push(Installed {
+            id: "native".into(),
+            title: String::new(),
+            description: String::new(),
+            problem: Some(ANDROID_NATIVE_UNSUPPORTED.into()),
+            dev: false,
+            native: None,
+        });
+        list.enabled.insert("native".into());
+        assert!(!list.is_on(0));
+        list.toggle(0);
+        list.enabled.clear();
+        list.turn_on("native");
+        assert!(!list.is_on(0));
+    }
 
     #[test]
     fn round_trips_and_ignores_the_rest() {

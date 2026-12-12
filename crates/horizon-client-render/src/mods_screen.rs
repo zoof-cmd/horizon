@@ -293,7 +293,14 @@ impl ModsScreen {
                 icons.insert(key.clone(), png);
             }
             let status = if let Some(problem) = &installed.problem {
-                Some(Text::literal(problem.clone()).with_color(RED))
+                Some(
+                    if problem == crate::mod_list::ANDROID_NATIVE_UNSUPPORTED {
+                        tr("horizon.mods.screen.android_native_unsupported")
+                    } else {
+                        Text::literal(problem.clone())
+                    }
+                    .with_color(RED),
+                )
             } else if !mods.is_on(index) {
                 Some(tr("horizon.mods.screen.off").with_color(d::GRAY))
             } else {

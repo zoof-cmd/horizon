@@ -1536,7 +1536,15 @@ fn not_built(
                 title: format!("{} {}", m.id, m.version),
                 id: m.id,
                 description: String::new(),
-                problem: Some(mod_list::NOT_BUILT.to_owned()),
+                problem: Some(
+                    mod_list::android_native_refusal(
+                        cfg!(target_os = "android"),
+                        m.native.is_some(),
+                        m.wasm.is_some(),
+                    )
+                    .unwrap_or(mod_list::NOT_BUILT)
+                    .to_owned(),
+                ),
                 dev: false,
                 native: None,
             });
@@ -1709,7 +1717,13 @@ impl Game<'_> {
                     id: m.id.clone(),
                     title: format!("{} {}", m.name, m.version),
                     description: m.description.clone(),
-                    problem: refused.map(|why| format!("Not loaded: {why}")),
+                    problem: mod_list::android_native_refusal(
+                        cfg!(target_os = "android"),
+                        m.native.is_some(),
+                        m.wasm.is_some(),
+                    )
+                    .map(str::to_owned)
+                    .or_else(|| refused.map(|why| format!("Not loaded: {why}"))),
                     dev: self.mods.dev.contains(path),
                     native: None,
                 }
