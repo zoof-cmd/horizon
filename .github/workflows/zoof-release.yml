@@ -523,16 +523,18 @@ jobs:
       RUSTC_WORKSPACE_WRAPPER: ''
       HORIZON_LAUNCHER_NO_SELF_UPDATE: '1'
       HORIZON_NO_AUDIO: '1'
-      HORIZON_HOME: ${{ runner.temp }}/isolated/horizon
-      XDG_DATA_HOME: ${{ runner.temp }}/isolated/data
-      XDG_CONFIG_HOME: ${{ runner.temp }}/isolated/config
-      HORIZON_LAUNCHER_TRASH: ${{ runner.temp }}/isolated/trash
-      HORIZON_LAUNCHER_CLIPBOARD: ${{ runner.temp }}/isolated/clipboard
-      HORIZON_LAUNCHER_DESKTOP: ${{ runner.temp }}/isolated/desktop
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # The runner context is not available in a job's env: the isolated folders are set here.
+      - name: Isolated launcher folders
+        run: |
+          for pair in HORIZON_HOME=horizon XDG_DATA_HOME=data XDG_CONFIG_HOME=config \
+            HORIZON_LAUNCHER_TRASH=trash HORIZON_LAUNCHER_CLIPBOARD=clipboard \
+            HORIZON_LAUNCHER_DESKTOP=desktop; do
+            echo "${pair%%=*}=$RUNNER_TEMP/isolated/${pair#*=}" >> "$GITHUB_ENV"
+          done
       - id: rust
         run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
