@@ -195,6 +195,11 @@ fn run(args: Args, ci: bool) -> Result<PathBuf, String> {
 }
 
 fn main() {
+    // Cargo invokes this same program as the rustc adapter for registry-bearing mods: that call
+    // carries the plan in HORIZON_NATIVE_REGISTRY_RUSTC_PLAN, not a build request.
+    if let Some(code) = horizon_launcher::native_mods::internals_rustc_wrapper() {
+        std::process::exit(code);
+    }
     let result = parse(std::env::args_os().skip(1)).and_then(|args| run(args, false));
     match result {
         Ok(built) => line(serde_json::json!({ "built": built })),
@@ -207,6 +212,11 @@ fn main() {
 
 /// Separate CI command: the opt-in is deliberately not part of the player-facing command.
 pub fn ci_main() {
+    // The same dispatch as the player-facing command: cargo runs this binary as the rustc
+    // adapter for registry-bearing mods, and that call must not ask for a build's consent.
+    if let Some(code) = horizon_launcher::native_mods::internals_rustc_wrapper() {
+        std::process::exit(code);
+    }
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let flag = "--i-consent-to-build-native-mods-in-ci";
     let Some(position) = args.iter().position(|arg| arg == flag) else {
