@@ -75,11 +75,19 @@ def category(reason):
 
 
 def compile_diagnostic(reason, build_log, mod):
-    if "Compiling registry mod libraries failed" not in reason or not build_log.is_file():
+    if not build_log.is_file():
         return None
     lines = build_log.read_text(errors="replace").splitlines()
-    print(f"::group::Build log tail: {mod}", flush=True)
-    for line in lines[-60:]:
+    # The end of a failed build is usually the cargo summary and a wall of "Removing ..." lines
+    # from cargo update: the first compiler error and its context say what is wrong.
+    errors = [i for i, line in enumerate(lines) if re.match(r"\s*error(?:\[[^]]+\])?:", line)]
+    print(f"::group::Build log: {mod}", flush=True)
+    for i in errors[:5]:
+        for line in lines[i : i + 12]:
+            print(" " + line, flush=True)
+        print(" ...", flush=True)
+    print("--- end of the log ---", flush=True)
+    for line in lines[-40:]:
         print(" " + line, flush=True)
     print("::endgroup::", flush=True)
     return next((line.strip() for line in lines if re.search(r"\berror(?:\[[^]]+\])?:", line)), None)
