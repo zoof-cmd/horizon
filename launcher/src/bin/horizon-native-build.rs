@@ -156,6 +156,12 @@ fn run(args: Args, ci: bool) -> Result<PathBuf, String> {
     let tag = format!("developer-{}", &args.revision[..12]);
     install_base(&args, &tag)?;
     native_mods::headless::seed_source(&args.revision, &args.source)?;
+    if ci {
+        eprintln!(
+            "Using the source archive provided for {}: no signed releases list pins a fork's commit.",
+            args.revision
+        );
+    }
     // Zoof Launcher's builds are a fork's commits, which no published mod pins: try them all, and
     // leave out the ones that don't compile.
     native_mods::try_other_pins(true);

@@ -79,12 +79,37 @@ fn build_client_with_consent(
     })
 }
 
+/// The name in a seeded source folder saying which archive it was unpacked from, and that the
+/// folder is a source the caller provided rather than one a signed releases list pins.
+pub(super) const LOCAL_SOURCE: &str = ".local-source";
+
+/// The SHA-256 of the file `path`, read in pieces so a source archive is never held in memory.
+fn file_digest(path: &Path) -> Result<String, String> {
+    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut reader = BufReader::new(file);
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 /// Unpacks the game's source for `revision` from the local `.tar.gz` `archive` (one top folder,
 /// like GitHub's), where the build looks for it before downloading it from upstream: a fork's
-/// commits are not there.
+/// commits are not there. The folder records the archive's digest and the revision it is for, so
+/// [`source_until`] uses it only for that revision, and only after the caller provided it.
 pub fn seed_source(revision: &str, archive: &Path) -> Result<(), String> {
     let dir = root().join("source").join(revision);
-    if dir.join(".horizon-revision").is_file() {
+    let digest = file_digest(archive)?;
+    let pin = format!("local:{digest}");
+    if made_under(&dir, &pin) {
         return Ok(());
     }
     let partial = root().join("source").join(format!(".{revision}.partial"));
@@ -103,6 +128,8 @@ pub fn seed_source(revision: &str, archive: &Path) -> Result<(), String> {
         .find(|p| p.is_dir())
         .ok_or_else(|| String::from("The source archive is empty."))?;
     fs::write(top.join(".horizon-revision"), revision).map_err(|e| e.to_string())?;
+    fs::write(top.join(LOCAL_SOURCE), format!("{digest}\n")).map_err(|e| e.to_string())?;
+    fs::write(top.join(PIN), &pin).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&dir);
     fs::rename(&top, &dir).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&partial);

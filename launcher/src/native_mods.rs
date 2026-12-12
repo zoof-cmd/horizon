@@ -1692,6 +1692,32 @@ fn source(revision: &str) -> Result<PathBuf, String> {
 /// [`check_cancelled`]; internals sync, outside a build, never stops).
 fn source_until(revision: &str, stop: &dyn Fn() -> Result<(), String>) -> Result<PathBuf, String> {
     let dir = root().join("source").join(revision);
+    // A source the caller provided ([`headless::seed_source`]) for a commit no signed releases
+    // list pins — a fork's. Its folder names the archive it came from and the revision, and is
+    // used for that revision alone; anything else goes to the list.
+    let local = fs::read_to_string(dir.join(PIN))
+        .ok()
+        .filter(|pin| pin.starts_with("local:"));
+    if local.is_some() {
+        let claim = fs::read_to_string(dir.join(headless::LOCAL_SOURCE))
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let claimed = fs::read_to_string(dir.join(".horizon-revision")).unwrap_or_default();
+        if claimed.trim() != revision {
+            return Err(format!(
+                "The source provided for {revision} is a source of {}, so it is not used.",
+                claimed.trim()
+            ));
+        }
+        if claim.is_empty() {
+            return Err(format!(
+                "The source provided for {revision} names no archive, so it is not used."
+            ));
+        }
+        crate::storage::mark_used(&dir).map_err(cache_error)?;
+        return Ok(dir);
+    }
     let key = format!("horizon@{revision}");
     let pin = source_pin(revision)?;
     if made_under(&dir, &pin) {
