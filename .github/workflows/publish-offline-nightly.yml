@@ -1,0 +1,52 @@
+name: Publish verified offline-signed Nightly
+on:
+  push:
+    branches: [publish/nightly-afb681f]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: zoof-cmd/horizon
+      SHA: afb681f5580c234edddf106858e65570ea339db0
+      TEST_TAG: test-test-modsdk-afb681f
+      UNSIGNED: unsigned-afb681f5580c234edddf106858e65570ea339db0
+      TAG: nightly-2026-12-12-afb681f
+      TITLE: "Nightly 2026-12-12 · afb681f"
+    steps:
+      - name: Assemble, verify and publish
+        run: |
+          set -euo pipefail
+          mkdir d && cd d
+          gh release download "$TEST_TAG" -R "$GH_REPO" -p 'horizon-*' -p SHA256SUMS
+          sha256sum -c SHA256SUMS
+          mv SHA256SUMS test.sums
+          gh release download "$UNSIGNED" -R "$GH_REPO" -p 'signed-apk.part*'
+          cat signed-apk.part0 signed-apk.part1 > armorizon-release-arm64-v8a.apk
+          rm signed-apk.part*
+          echo 'ce7e5b5c0b796819f6ded30ecc0316566cee8d8d516ba1234ed49fdcde196251  armorizon-release-arm64-v8a.apk' | sha256sum -c
+          unzip -p armorizon-release-arm64-v8a.apk lib/arm64-v8a/libarmorizon.so > libarmorizon.so
+          echo '832c2e22487fed076c15d3534c3d0fe5ab964ef49780ae5079cbfe092e83fea5  libarmorizon.so' | sha256sum -c
+          sha256sum armorizon-release-arm64-v8a.apk libarmorizon.so > SHA256SUMS
+          cat test.sums >> SHA256SUMS
+          rm test.sums
+          cat SHA256SUMS
+          cat > notes.md <<'NOTES'
+          Horizon for Windows, Linux and Android (ARM64).
+
+          - Native mods: this nightly ships the SDK (`horizon-sdk-linux-x86_64.tar.gz`, `horizon-sdk-windows-x64.tar.gz`) and the matching source, so Zoof Launcher can build catalog native mods for it on Windows and Linux. Native mods do not run on Android yet.
+          - Mods screen says why a mod was not loaded.
+          - `/pregen` can be allowed in your own world without cheats (option, off by default).
+          - Upstream sync (December 10), chunk I/O retries, entity/hopper/villager performance work, Android memory and thermal handling.
+
+          Checksums are in SHA256SUMS.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$TAG" -R "$GH_REPO" --target "$SHA" --latest \
+            --title "$TITLE" --notes-file notes.md \
+            armorizon-release-arm64-v8a.apk libarmorizon.so horizon-*.tar.gz horizon-*.zip SHA256SUMS
+          gh release delete "$UNSIGNED" -R "$GH_REPO" --yes --cleanup-tag || true
+          gh release view "$TAG" -R "$GH_REPO" --json url,assets --jq '.url, (.assets[].name)'
