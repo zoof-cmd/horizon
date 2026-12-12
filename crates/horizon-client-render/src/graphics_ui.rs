@@ -160,6 +160,7 @@ pub enum H {
     HdrColorBoost,
     HdrLook,
     BatteryMode,
+    ThermalFps,
     ShadowCache,
     /// OptiFine's Shadow Quality: the pack's shadow map side times 0.25 to 2.
     ShadowQuality,
@@ -609,11 +610,18 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                 ),
                 (
                     "Power",
-                    vec![h(
-                        H::BatteryMode,
-                        None,
-                        "60 FPS cap (30 in menus or unfocused), half the workers: less power.",
-                    )],
+                    vec![
+                        h(
+                            H::BatteryMode,
+                            None,
+                            "60 FPS cap (30 in menus or unfocused), half the workers: less power.",
+                        ),
+                        h(
+                            H::ThermalFps,
+                            None,
+                            "On Android, limits FPS to 30 when the device is severely hot.",
+                        ),
+                    ],
                 ),
             ],
         ),
@@ -1100,6 +1108,7 @@ impl H {
                 }),
             ),
             H::BatteryMode => labelled("Battery Mode", on_off(g.battery)),
+            H::ThermalFps => labelled("Thermal FPS Limit", on_off(g.thermal_fps)),
             H::ShadowCache => labelled("Shadow Cache", on_off(g.shadow_cache)),
             H::ShadowQuality => labelled("Shadow Quality", format!("{}x", g.shadow_quality)),
             H::MaxShadowDistance => labelled("Max Shadow Distance", g.max_shadow_distance),
@@ -1252,6 +1261,7 @@ impl H {
             }
             H::HdrLook => g.hdr_look = step(&HdrLook::ALL, g.hdr_look, back),
             H::BatteryMode => g.battery = !g.battery,
+            H::ThermalFps => g.thermal_fps = !g.thermal_fps,
             H::ShadowCache => g.shadow_cache = !g.shadow_cache,
             H::ShadowQuality => {
                 g.shadow_quality = step(&crate::graphics::SHADOW_QUALITIES, g.shadow_quality, back)
@@ -1406,6 +1416,7 @@ impl Item {
             Item::Horizon(H::DynamicResolution) => g.dynamic_resolution,
             Item::Horizon(H::DitherCutoutMips) => g.dither_cutout_mips,
             Item::Horizon(H::BatteryMode) => g.battery,
+            Item::Horizon(H::ThermalFps) => g.thermal_fps,
             Item::Horizon(H::ShadowCache) => g.shadow_cache,
             Item::Horizon(H::TranslucentBatching) => {
                 g.translucent_batching && crate::graphics::translucent_batching_offered()
@@ -1490,6 +1501,7 @@ impl Item {
                         | H::ParallelTick
                         | H::FrameGeneration
                         | H::BatteryMode
+                        | H::ThermalFps
                         | H::ShadowCache
                         | H::ShadowQuality
                         | H::MaxShadowDistance

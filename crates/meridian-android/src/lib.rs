@@ -262,6 +262,7 @@ fn android_main(app: AndroidApp) {
     }
     // Controllers and mice reach the game through this hook, not as winit's fake touches.
     winit::platform::android::set_input_hook(input::hook);
+    horizon_system::resources::set_memory_class_mib(activity::memory_class_mib());
     horizon_client_render::android_runtime::set_pointer_capture(activity::capture_pointer);
     horizon_client_render::android_runtime::set_open_link(activity::open_link);
     horizon_client_render::android_runtime::set_pick_file(activity::pick_skin);

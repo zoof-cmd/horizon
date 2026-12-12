@@ -303,6 +303,14 @@ impl Spans {
     pub fn as_slice(&self) -> &[Span] {
         &self.0
     }
+    /// Heap allocation in addition to the inline `Spans` storage.
+    pub fn heap_bytes(&self) -> usize {
+        if self.0.spilled() {
+            self.0.capacity() * std::mem::size_of::<Span>()
+        } else {
+            0
+        }
+    }
 }
 impl std::ops::Deref for Spans {
     type Target = [Span];
@@ -3094,10 +3102,19 @@ impl Lod {
                                         horizon_threads::far_terrain_current();
                                         let mut behind = true;
                                         loop {
+                                            // A wait with no tile queued is idle time: give the
+                                            // sampler's cached columns back while it lasts.
+                                            let mut trimmed = false;
                                             let Some(key) = take_sample_job(
                                                 &shared,
                                                 horizon_threads::RELEASE_POLL,
-                                                horizon_threads::release_if_asked,
+                                                || {
+                                                    if !trimmed {
+                                                        sample.trim_caches();
+                                                        trimmed = true;
+                                                    }
+                                                    horizon_threads::release_if_asked()
+                                                },
                                             ) else {
                                                 return;
                                             };

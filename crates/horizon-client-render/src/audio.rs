@@ -525,7 +525,7 @@ const SAME_SOUND: std::time::Duration = std::time::Duration::from_millis(150);
 /// Decoded interleaved samples, their rate and channel count (`None`: the file did not load).
 type Samples = Option<(Arc<Vec<f32>>, u32, u16)>;
 /// Decoded static sounds (`SoundBufferLibrary`'s buffers), dropped least
-/// recently used first past `CACHE_BYTES`: kept forever, every sound heard in
+/// recently used first past its byte budget: kept forever, every sound heard in
 /// a session stayed (up to 1.4 GiB of samples, villages playing hundreds).
 #[derive(Default)]
 struct SoundCache {
@@ -533,7 +533,27 @@ struct SoundCache {
     bytes: usize,
     clock: u64,
 }
-const CACHE_BYTES: usize = 64 << 20;
+const MAX_CACHE_BYTES: usize = 64 << 20;
+
+/// Bound decoded samples to 1/64 of installed RAM, preserving the previous limit on larger
+/// machines. An unknown RAM size retains the old limit rather than assuming a tiny device.
+fn sound_cache_budget(total_ram: Option<u64>) -> usize {
+    total_ram.map_or(MAX_CACHE_BYTES, |bytes| {
+        (bytes / 64).clamp(8 << 20, MAX_CACHE_BYTES as u64) as usize
+    })
+}
+
+fn device_sound_cache_budget() -> usize {
+    static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        let ram = horizon_system::ram_bytes();
+        sound_cache_budget(ram).min(horizon_system::resources::cache_budget(
+            None,
+            horizon_system::resources::memory_class_mib(),
+            MAX_CACHE_BYTES,
+        ))
+    })
+}
 impl SoundCache {
     fn get(&mut self, key: &str) -> Option<Samples> {
         self.clock += 1;
@@ -542,12 +562,15 @@ impl SoundCache {
         Some(entry.0.clone())
     }
     fn insert(&mut self, key: String, samples: Samples) {
+        self.insert_with_budget(key, samples, device_sound_cache_budget());
+    }
+    fn insert_with_budget(&mut self, key: String, samples: Samples, budget: usize) {
         self.clock += 1;
         self.bytes += Self::size(&samples);
         if let Some((old, _)) = self.entries.insert(key, (samples, self.clock)) {
             self.bytes -= Self::size(&old);
         }
-        while self.bytes > CACHE_BYTES && self.entries.len() > 1 {
+        while self.bytes > budget {
             let Some(oldest) = self
                 .entries
                 .iter()
@@ -564,7 +587,7 @@ impl SoundCache {
     fn size(samples: &Samples) -> usize {
         samples
             .as_ref()
-            .map_or(0, |(s, _, _)| s.len() * std::mem::size_of::<f32>())
+            .map_or(0, |(s, _, _)| s.capacity() * std::mem::size_of::<f32>())
     }
 }
 /// A static sound to decode for a channel waiting on it.
@@ -622,6 +645,14 @@ pub struct CapturedSound {
 }
 
 impl Audio {
+    /// Drop only the decoded cache's references; active channels retain their samples.
+    pub fn trim_reproducible_cache(&mut self) {
+        if let Ok(mut cache) = self.backend.cache.lock() {
+            cache.entries.clear();
+            cache.entries.shrink_to_fit();
+            cache.bytes = 0;
+        }
+    }
     /// Plays a mod's audio (`Host::push_voice`): mono samples, -1 to 1, at `rate`, behind what
     /// `source` of `mod_id` already has waiting; `at` places them for distance and direction.
     pub fn push_voice(

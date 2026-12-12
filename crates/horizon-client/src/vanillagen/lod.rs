@@ -27,7 +27,27 @@ mod islands;
 mod vegetation;
 use islands::EndIslands;
 use vegetation::Vegetation;
-const CACHE: usize = 1024;
+const CACHE_BYTES: usize = 256 << 20;
+
+fn cache_budget() -> usize {
+    static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        horizon_system::resources::cache_budget(
+            horizon_system::ram_bytes(),
+            horizon_system::resources::memory_class_mib(),
+            CACHE_BYTES,
+        )
+    })
+}
+
+fn columns_bytes(columns: &[Column; 256]) -> usize {
+    std::mem::size_of::<[Column; 256]>()
+        + columns
+            .iter()
+            .map(|column| column.spans.heap_bytes())
+            .sum::<usize>()
+        + 64 // Arc header, hash table and eviction queue estimate.
+}
 /// Chunks waiting for decoration: enough batches to keep every thread busy.
 const REQUESTS: usize = 1024;
 /// Chunks a side a decoration batch emits. Each needs a two-chunk border of
@@ -531,6 +551,8 @@ pub(super) struct VanillaLodSampler {
     islands: EndIslands,
     cache: FxHashMap<(i32, i32), Arc<[Column; 256]>>,
     order: VecDeque<(i32, i32)>,
+    cache_bytes: usize,
+    trim_generation: u64,
     details: Vec<LodDetail>,
     /// Reduced far detail: `lod_grid` approximates wide cells.
     approximate: bool,
@@ -553,12 +575,34 @@ impl VanillaLodSampler {
             islands,
             cache: FxHashMap::default(),
             order: VecDeque::new(),
+            cache_bytes: 0,
+            trim_generation: horizon_system::resources::trim_generation(),
             details: Vec::new(),
             approximate: false,
         }
     }
 }
 impl LodSampler for VanillaLodSampler {
+    fn trim_caches(&mut self) {
+        self.islands.trim_caches();
+        let generation = horizon_system::resources::trim_generation();
+        if self.trim_generation == generation {
+            return;
+        }
+        self.trim_generation = generation;
+        if let Some(builder) = &self.builder {
+            let mut requests = builder.shared.requests.lock().unwrap();
+            for key in self.cache.keys() {
+                requests.finished.remove(key);
+            }
+        }
+        self.cache.clear();
+        self.cache.shrink_to_fit();
+        self.order.clear();
+        self.order.shrink_to_fit();
+        self.cache_bytes = 0;
+        horizon_system::resources::release_free_memory();
+    }
     fn fork(&self) -> Option<Box<dyn LodSampler>> {
         Some(Box::new(Self {
             generator: self.generator.clone(),
@@ -568,6 +612,8 @@ impl LodSampler for VanillaLodSampler {
             islands: self.islands.fork(),
             cache: FxHashMap::default(),
             order: VecDeque::new(),
+            cache_bytes: 0,
+            trim_generation: horizon_system::resources::trim_generation(),
             details: Vec::new(),
             approximate: self.approximate,
         }))
@@ -589,6 +635,7 @@ impl LodSampler for VanillaLodSampler {
         }
     }
     fn drain_details(&mut self) -> Vec<LodDetail> {
+        self.trim_caches();
         let Some(builder) = &self.builder else {
             return std::mem::take(&mut self.details);
         };
@@ -596,10 +643,15 @@ impl LodSampler for VanillaLodSampler {
             if !self.cache.contains_key(&key) {
                 self.order.push_back(key);
             }
-            self.cache.insert(key, columns.clone());
-            while self.cache.len() > CACHE {
+            self.cache_bytes += columns_bytes(&columns);
+            if let Some(old) = self.cache.insert(key, columns.clone()) {
+                self.cache_bytes -= columns_bytes(&old);
+            }
+            while self.cache_bytes > cache_budget() {
                 if let Some(old) = self.order.pop_front() {
-                    self.cache.remove(&old);
+                    if let Some(columns) = self.cache.remove(&old) {
+                        self.cache_bytes -= columns_bytes(&columns);
+                    }
                     builder
                         .shared
                         .requests
@@ -607,6 +659,8 @@ impl LodSampler for VanillaLodSampler {
                         .unwrap()
                         .finished
                         .remove(&old);
+                } else {
+                    break;
                 }
             }
             self.details.push((key, columns));
@@ -762,6 +816,14 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn cache_estimate_counts_spilled_column_storage() {
+        let mut columns: [Column; 256] = std::array::from_fn(|_| Column::default());
+        let inline = columns_bytes(&columns);
+        columns[0].spans.reserve(20);
+        assert!(columns_bytes(&columns) > inline);
+    }
+
     /// The far decoration threads build what the latest request asks for:
     /// the columns an earlier one asked for, left behind since, are not built.
     #[test]

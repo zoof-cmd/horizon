@@ -5978,6 +5978,9 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
         self.approximate = approximate;
         self.inner.set_approximate(approximate);
     }
+    fn trim_caches(&mut self) {
+        self.inner.trim_caches();
+    }
     fn request_detail(&mut self, chunks: &[(i32, i32)], center: [i32; 2]) {
         let mut missing = Vec::new();
         for &key in chunks {

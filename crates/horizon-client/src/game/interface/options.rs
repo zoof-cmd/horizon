@@ -670,11 +670,8 @@ impl Game<'_> {
             if !s.horizon.dynamic_resolution {
                 self.dynamic_resolution.reset();
             }
-            let scale = super::frame_autotune::world_scale(
-                &s.horizon,
-                &self.dynamic_resolution,
-                cap,
-            );
+            let scale =
+                super::frame_autotune::world_scale(&s.horizon, &self.dynamic_resolution, cap);
             super::frame_autotune::apply_world_post(r, &s.horizon, scale);
             r.set_frame_generation(
                 s.horizon.frame_generation != horizon_client::graphics::FrameGeneration::Off,
@@ -838,6 +835,10 @@ impl Game<'_> {
             .settings
             .horizon
             .battery_limit(limit, self.title.is_none(), self.focused);
+        let limit = horizon_system::resources::thermal_frame_limit(
+            self.settings.horizon.thermal_fps,
+            limit,
+        );
         let limit = if self.title.is_some() && super::graphics_tuning::running() {
             limit.min(8)
         } else {
