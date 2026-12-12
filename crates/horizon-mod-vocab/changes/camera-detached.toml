@@ -1,0 +1,3 @@
+ids = ["hook:camera_detached", "type:CameraDetachedEvent"]
+why = "Client mods can draw the local player body in first person without moving the camera."
+migrate = "Additive. Register camera_detached and set detached to true to opt in."

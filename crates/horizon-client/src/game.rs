@@ -2057,6 +2057,7 @@ struct Game<'a> {
     /// The Server Links screens' state (game/network/server_links.rs).
     links_ui: server_links::LinksUi,
     camera_type: horizon_client::camera::CameraType,
+    camera_detached_by_mod: bool,
     requested_camera_type: std::cell::Cell<Option<horizon_client::camera::CameraType>>,
     fangs: fangs::FangState,
     /// The local player as a model (third person, the inventory).
@@ -8479,6 +8480,20 @@ impl Game<'_> {
         let camera_alpha = self.clock.camera_fraction();
         self.apply_requested_camera_type();
         let vanilla = self.camera_view(camera_alpha as f32);
+        self.camera_detached_by_mod = false;
+        if vanilla.is_some()
+            && !self.shows_panorama()
+            && !self.studio.flying()
+            && self.sleeping.is_none()
+            && !self.spectator()
+            && self.spectated_camera_snapshot().is_none()
+            && mod_api::__private::listened(mod_api::HookId::CameraDetached)
+        {
+            let original = self.view.detached;
+            let mut detached = original;
+            self.native_camera_detached(original, &mut detached);
+            self.camera_detached_by_mod = native_hooks::camera_detached_result(original, detached);
+        }
         let mod_camera = !self.shows_panorama() && !self.studio.flying();
         let view = vanilla.map(|view| {
             if mod_camera {
@@ -9072,7 +9087,9 @@ impl Game<'_> {
             fov_degrees,
             eye: eye.filter(|_| !title).map_or(camera, |e| e.0),
             eye_rotation: eye.filter(|_| !title).map_or([yaw, pitch], |e| e.1),
-            first_person: eye.is_none() || title || !self.view.detached,
+            first_person: eye.is_none()
+                || title
+                || !(self.view.detached || self.camera_detached_by_mod),
             bob,
             spin,
             sky,
@@ -11713,6 +11730,7 @@ impl<'a> Game<'a> {
             adv_ui: Default::default(),
             links_ui: Default::default(),
             camera_type: Default::default(),
+            camera_detached_by_mod: false,
             requested_camera_type: Default::default(),
             fangs: Default::default(),
             player_model: None,
