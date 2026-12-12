@@ -1607,7 +1607,7 @@ fn tool(rust: &Toolchain, rev: &str, progress: &impl Fn(Step)) -> Result<PathBuf
         let mut cmd = rust.command(&rust.cargo());
         rust_toolchain::low_priority(&mut cmd);
         rust.configure_cargo(&mut cmd);
-        cmd.args(["install", "--locked", "--path"])
+        cmd.args(["install", "--locked", "--force", "--path"])
             .arg(top.join("crates/horizon-mixins-cli"))
             .arg("--root")
             .arg(&dir);
