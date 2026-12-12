@@ -1,0 +1,63 @@
+name: zoof dev check
+# Builds and tests a development snapshot pushed to dev/<name> by wt/tools/devpush.sh.
+# The commands come from .github/zoof-dev-cmds in the pushed commit, one per line.
+on:
+  push:
+    branches: ['dev/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      RUSTC_WRAPPER: ''
+      RUSTC_WORKSPACE_WRAPPER: ''
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Read Rust version
+        id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: clippy, rustfmt
+      - name: Headers and a software Vulkan (lavapipe) for GPU tests
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libssl-dev libx11-dev \
+            libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libx11-xcb-dev pkg-config clang \
+            mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary 2>&1 | grep -E "deviceName|apiVersion" || true
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: zoof-dev
+          save-if: true
+          cache-on-failure: true
+      - name: Commands
+        run: |
+          status=0
+          while IFS= read -r cmd; do
+            [ -z "$cmd" ] && continue
+            echo "::group::$cmd"
+            if bash -o pipefail -c "$cmd"; then r=OK; else r=FAIL; status=1; fi
+            echo "::endgroup::"
+            echo "ZOOFDEV $r: $cmd" | tee -a /tmp/summary
+          done < .github/zoof-dev-cmds
+          cat /tmp/summary
+          exit $status

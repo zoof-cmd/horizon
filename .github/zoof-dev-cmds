@@ -1,0 +1,7 @@
+cargo fmt --all -- --check 2>&1 | head -30; test ${PIPESTATUS[0]} -eq 0
+RUSTFLAGS="-D warnings" cargo check -j3 --profile fast --locked --workspace --lib --bins --keep-going 2>&1 | grep -E "^(error|warning)|^\s+-->" | head -80; test ${PIPESTATUS[0]} -eq 0
+cargo test -j3 --profile fast --locked -p horizon-mod-host -p horizon-mod-package -p horizon-system -p horizon-threads -p horizon-shader-api 2>&1 | grep -E "^test .*FAILED|test result|^error" | head -40; test ${PIPESTATUS[0]} -eq 0
+cargo test -j3 --profile fast --locked -p horizon-client-render --lib -- --skip hdr_tests --skip boats_patches --skip an_sdr_screenshot_keeps_the_hue --skip crash:: 2>&1 | grep -E "^test .*FAILED|test result|^error" | head -30; test ${PIPESTATUS[0]} -eq 0
+cargo test -j3 --locked -p horizon-client-render --lib -- crash:: lang_key_tests 2>&1 | grep -E "^test .*FAILED|test result|^error" | head -30; test ${PIPESTATUS[0]} -eq 0
+cargo test -j3 --profile fast --locked -p horizon-client --lib --bins -- --test-threads 2 2>&1 | grep -E "^test .*FAILED|test result|^error" | head -40; test ${PIPESTATUS[0]} -eq 0
+cd launcher && cargo test -j3 --locked 2>&1 | grep -E "^test .*FAILED|test result|^error" | head -30; test ${PIPESTATUS[0]} -eq 0
