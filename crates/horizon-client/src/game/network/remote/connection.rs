@@ -331,6 +331,7 @@ impl Game<'_> {
         self.ui.registries.selector_tokens.clear();
         self.replay.connections += 1;
         self.remote = Some(Remote {
+            chunk_batch: Default::default(),
             selector_metadata_supported: true,
             professions: self.client_professions()?,
             session,
@@ -597,6 +598,7 @@ impl Game<'_> {
         // The session made here is the replay's (an open's, or a seek's rebuild).
         self.replay.connection = self.replay.connections;
         self.remote = Some(Remote {
+            chunk_batch: Default::default(),
             selector_metadata_supported: true,
             professions: self.client_professions()?,
             session,

@@ -809,6 +809,12 @@ pub(super) struct ChunkDecoder {
 
 impl ChunkDecoder {
     pub(super) fn new() -> Self {
+        Self::with_workers(horizon_threads::sizing::for_pool(
+            horizon_threads::sizing::Pool::ChunkDecoder,
+        ))
+    }
+
+    fn with_workers(worker_count: usize) -> Self {
         let (finished, done) = mpsc::channel();
         let queue = Arc::new((
             Mutex::new(DecoderQueue {
@@ -817,8 +823,6 @@ impl ChunkDecoder {
             }),
             Condvar::new(),
         ));
-        let worker_count =
-            horizon_threads::sizing::for_pool(horizon_threads::sizing::Pool::ChunkDecoder);
         let workers_alive = Arc::new(AtomicUsize::new(0));
 
         let mut spawned = 0;
@@ -1227,13 +1231,28 @@ mod tests {
         }))
     }
 
+    #[test]
+    fn zero_workers_returns_packet_for_synchronous_decoding() {
+        let overworld = DimensionType::vanilla("minecraft:overworld");
+        let format = Arc::new(ChunkFormat::new(&overworld, vec![0, 7, 9], 2));
+        let decoder = ChunkDecoder::with_workers(0);
+        let returned = decoder.submit(format.clone(), packet(3, 1)).unwrap();
+        let C::LevelChunkWithLight(p) = *returned else {
+            panic!("not a chunk packet");
+        };
+        let column = format.column(&p).unwrap();
+        assert_eq!((column.x, column.z), (3, -3));
+        assert_eq!(decoder.ready_run(0), 0);
+        assert!(matches!(decoder.next(), Next::Lost));
+    }
+
     /// Columns come back one per packet, in the order the packets went in,
     /// as the frame would have decoded them itself.
     #[test]
     fn the_decoder_returns_columns_in_order() {
         let overworld = DimensionType::vanilla("minecraft:overworld");
         let format = Arc::new(ChunkFormat::new(&overworld, vec![0, 7, 9], 2));
-        let decoder = ChunkDecoder::new();
+        let decoder = ChunkDecoder::with_workers(2);
         for x in 0..20 {
             assert!(decoder.submit(format.clone(), packet(x, 1 + x)).is_none());
         }
@@ -1266,7 +1285,7 @@ mod tests {
     fn the_decoder_handles_large_bursts_in_strict_fifo() {
         let overworld = DimensionType::vanilla("minecraft:overworld");
         let format = Arc::new(ChunkFormat::new(&overworld, vec![0, 7, 9], 2));
-        let decoder = ChunkDecoder::new();
+        let decoder = ChunkDecoder::with_workers(2);
         for x in 0..128 {
             assert!(decoder.submit(format.clone(), packet(x, 1 + x)).is_none());
         }
@@ -1294,7 +1313,7 @@ mod tests {
     fn ready_run_stops_at_the_required_count() {
         let overworld = DimensionType::vanilla("minecraft:overworld");
         let format = Arc::new(ChunkFormat::new(&overworld, vec![0, 7, 9], 2));
-        let decoder = ChunkDecoder::new();
+        let decoder = ChunkDecoder::with_workers(1);
         assert_eq!(decoder.ready_run(0), 0);
         for x in 0..4 {
             assert!(decoder.submit(format.clone(), packet(x, 1 + x)).is_none());
@@ -1385,7 +1404,7 @@ mod tests {
             },
         }));
 
-        let decoder = ChunkDecoder::new();
+        let decoder = ChunkDecoder::with_workers(1);
         assert!(decoder.submit(format.clone(), packet(0, 1)).is_none());
         assert!(decoder.submit(format.clone(), truncated).is_none());
         assert!(decoder.submit(format.clone(), packet(2, 3)).is_none());

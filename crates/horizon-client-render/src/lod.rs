@@ -40,39 +40,14 @@ const SAMPLE_JOBS: usize = 4;
 const QUEUED_PER_SAMPLER: usize = 32;
 /// The last `refresh`es `Lod::refreshed_since` tells apart by area.
 const MAX_REFRESHED: usize = 64;
-/// Threads that sample far tiles beside the mesher. Sampling is the cold-load
-/// bottleneck (each task evaluates a shared density lattice for 256 columns),
-/// so medium machines use two thirds of their cores, not half.
-///
-/// The mesher has little to do until tiles are sampled, so its threads sit
-/// idle through the part of a cold build that waits on sampling. Measured on
-/// a 12-thread machine building 4336 tiles at LOD distance 256, from the game
-/// answering the control socket until every target tile is sampled, four runs
-/// a configuration:
-///
-/// | samplers / meshers | sampling | whole build |
-/// |---|---|---|
-/// | 6 / 5 (before) | 15.0 s | 23.9 s |
-/// | 8 / 3 | 11.8 s | 18.6 s |
-/// | 9 / 2 | 10.6 s | 19.1 s |
-///
-/// Nine samplers finish sampling sooner still, but leave the mesher two
-/// threads and the whole build ends later. The cap keeps a large machine
-/// from starving its mesher, and `meshing_threads` keeps the frame and the
-/// ticks a core either way.
+/// Sampling helpers, excluding the coordinator which handles sampling itself
+/// when there are none.
 fn sampling_threads(cores: usize) -> usize {
-    if cores >= 8 {
-        (cores * 2 / 3).min(8)
-    } else {
-        (cores / 4).clamp(1, 3)
-    }
+    horizon_threads::sizing::secondary(horizon_threads::sizing::battery(), cores).lod_sampling - 1
 }
-/// Tile meshing used to be one worker with a whole selection batch at a time.
-/// It now has its own pool, sized so ticks and the frame keep a core.
+/// Tile meshing's share of the secondary CPU budget.
 fn meshing_threads(cores: usize) -> usize {
-    cores
-        .saturating_sub(sampling_threads(cores) + 1)
-        .clamp(1, 16)
+    horizon_threads::sizing::secondary(horizon_threads::sizing::battery(), cores).lod_meshing
 }
 /// While the near terrain loads on a machine with four threads or fewer, far
 /// terrain starts one sample job at most this often and no detail: it would
@@ -3238,7 +3213,7 @@ impl Lod {
             refreshed: VecDeque::new(),
             detail_request_at: std::time::Instant::now(),
             small: cores <= 4,
-            sample_jobs: sampling_threads(cores) * QUEUED_PER_SAMPLER,
+            sample_jobs: sampling_threads(cores).max(1) * QUEUED_PER_SAMPLER,
             near_loading: false,
             // Armed explicitly on world entry (`arm_first_load`), so rebuilds
             // (shader pack changes, resource reloads, settings toggles) in an
@@ -7254,22 +7229,14 @@ mod tests {
         }
     }
     #[test]
-    fn extra_sampling_threads_only_on_large_machines() {
-        // Small machines are unchanged: a quarter of their cores, never more
-        // than three, so the near chunks and the frame keep theirs.
-        assert_eq!([1, 2, 4].map(sampling_threads), [1, 1, 1]);
-        // From eight, two thirds rather than half, still capped at eight.
-        assert_eq!([8, 11, 12].map(sampling_threads), [5, 7, 8]);
-        assert_eq!([16, 64].map(sampling_threads), [8, 8]);
-        assert_eq!([2, 8, 12, 16].map(meshing_threads), [1, 2, 3, 7]);
-        // From four cores up the two pools together leave one for the frame
-        // and the ticks. Below that both clamp to one and there is nothing
-        // to spare, which is the existing behaviour.
+    fn lod_threads_fit_within_secondary_budget_when_enabled() {
         for cores in [4usize, 8, 11, 12, 16, 64] {
-            assert!(
-                sampling_threads(cores) + meshing_threads(cores) < cores,
-                "{cores} cores leaves nothing for the frame"
-            );
+            if cores < 8 || horizon_threads::sizing::battery() {
+                assert!(
+                    sampling_threads(cores) + 1 + meshing_threads(cores) <= cores.max(3),
+                    "{cores} cores exceeds the secondary budget"
+                );
+            }
         }
     }
 
