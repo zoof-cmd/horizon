@@ -280,7 +280,8 @@ impl Game<'_> {
         let debug = self.world_debug;
         if !debug {
             // A failed tick still leaves the flag down behind it.
-            if let Err(e) = self.tick_scheduled() {
+            if let Err(e) = horizon_client::spans::time("tick_scheduled", || self.tick_scheduled())
+            {
                 self.block_ticks.end_handling_tick();
                 return Err(e);
             }
@@ -296,7 +297,9 @@ impl Game<'_> {
                 .int_at(horizon_client::gamerules::vanilla::RANDOM_TICK_SPEED)
                 > 0;
         if random_ticks_on {
-            self.random_tick_chunks(&mut scratch.ticking);
+            horizon_client::spans::time("select_random_tick_chunks", || {
+                self.random_tick_chunks(&mut scratch.ticking);
+            });
         } else {
             scratch.ticking.clear();
         }
