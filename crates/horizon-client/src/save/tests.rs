@@ -1,5 +1,43 @@
 use crate::mobs::spawner::SpawnDataExt;
 
+#[test]
+fn backup_region_copies_each_file_only_once() {
+    let root = tempfile::tempdir().unwrap();
+    let region = root.path().join("region");
+    std::fs::create_dir(&region).unwrap();
+    let path = region.join("r.0.0.mca");
+    std::fs::write(&path, b"original").unwrap();
+    std::fs::write(region.join("c.0.0.mcc"), b"external").unwrap();
+    let save =
+        SaveDir::with_optional_backend(root.path().to_path_buf(), LevelShape::OVERWORLD, None);
+    save.backup_region_for(0, 0);
+    std::fs::write(&path, b"changed").unwrap();
+    save.backup_region_for(1, 1);
+    let files: Vec<_> = std::fs::read_dir(root.path().join("region-backup"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 2);
+    let copied: Vec<_> = files.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    assert!(copied.contains(&b"original".to_vec()));
+    assert!(copied.contains(&b"external".to_vec()));
+}
+
+#[test]
+fn region_open_error_is_not_cached_as_absent() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("r.0.0.mca");
+    std::fs::create_dir(&path).unwrap();
+    let cache = RegionCache::default();
+    assert!(cached_region(&cache, (0, 0), &path, false).is_err());
+    std::fs::remove_dir(&path).unwrap();
+    assert!(
+        cached_region(&cache, (0, 0), &path, false)
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// A bare file name lives in the working directory: syncing its folder syncs `.`, not the
 /// empty path, so a durable write there that renamed its file into place also succeeds.
 #[test]
@@ -1124,6 +1162,93 @@ fn unopened_pending_containers_save_their_loot_table() {
     let emptied = saved_chest(&chunk);
     assert!(emptied.get("LootTable").is_none());
     assert!(emptied.get("LootTableSeed").is_none());
+}
+
+#[test]
+fn single_record_decode_matches_full_then_proto() {
+    let root = tempfile::tempdir().unwrap();
+    let biome_folder = root.path().join("data/minecraft/worldgen/biome");
+    std::fs::create_dir_all(&biome_folder).unwrap();
+    std::fs::write(biome_folder.join("plains.json"), "{}").unwrap();
+    let biomes = Biomes::load_for_server(
+        &horizon_assets::resource_source::ResourceRoot::directory(root.path().to_path_buf()),
+    )
+    .expect("biomes");
+    let registry = BlockRegistry::from_nbt(&Tag::compound([
+        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+        (
+            "states",
+            Tag::List(vec![Tag::compound([(
+                "id",
+                Tag::String("minecraft:air".into()),
+            )])]),
+        ),
+        ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
+    ]))
+    .expect("registry");
+    let shape = LevelShape::OVERWORLD;
+    for status in ["minecraft:full", "minecraft:features", "minecraft:empty"] {
+        let tag = horizon_core::nbt::parse_snbt(&format!(
+            r#"{{xPos:2,zPos:-3,yPos:-4,Status:"{status}",sections:[]}}"#
+        ))
+        .unwrap()
+        .0;
+        let record = NamedTag {
+            name: "".into(),
+            tag,
+        };
+        let old_full = decode_with(&record, &registry, &biomes, None, shape.column());
+        let old_proto = decode_proto(&record, &registry, &biomes, None, shape.column());
+        let (full, proto) = decode_saved_chunk(&record, &registry, &biomes, None, shape);
+        assert_eq!(full.is_some(), status == "minecraft:full");
+        assert_eq!(proto.is_some(), status == "minecraft:features");
+        assert_eq!(full.is_some(), old_full.is_some(), "{status}");
+        assert_eq!(proto.is_some(), old_proto.is_some(), "{status}");
+        if let (Some(actual), Some(expected)) = (full, old_full) {
+            assert_eq!((actual.x, actual.z), (expected.x, expected.z));
+            assert_eq!(actual.sections.len(), expected.sections.len());
+        }
+        if let (Some(actual), Some(expected)) = (proto, old_proto) {
+            assert_eq!(actual.decorated, expected.decorated);
+            assert_eq!(
+                (actual.column.x, actual.column.z),
+                (expected.column.x, expected.column.z)
+            );
+            assert_eq!(actual.entities, expected.entities);
+            assert_eq!(actual.block_entities, expected.block_entities);
+        }
+    }
+    let save = SaveDir::with_optional_backend(root.path().to_path_buf(), shape, None);
+    let tag = horizon_core::nbt::parse_snbt(&format!(
+        r#"{{DataVersion:{},xPos:2,zPos:-3,yPos:-4,Status:"minecraft:full",sections:[]}}"#,
+        DATA_VERSION
+    ))
+    .unwrap()
+    .0;
+    let record = Record::Tag(Arc::new(NamedTag {
+        name: "".into(),
+        tag,
+    }));
+    write_region_records(
+        root.path(),
+        &save.regions,
+        "region",
+        None,
+        &[((2, -3), &record)],
+    )
+    .unwrap();
+    let before = load_stage_stats::snapshot();
+    assert!(matches!(
+        save.load_saved(2, -3, &registry, &biomes),
+        Ok(Some(SavedChunk::Full(_)))
+    ));
+    let after = load_stage_stats::snapshot();
+    assert!(after.lock_wait.count > before.lock_wait.count);
+    assert!(after.read.count > before.read.count);
+    assert!(after.decompress.count > before.decompress.count);
+    assert!(after.nbt.count > before.nbt.count);
+    assert!(after.upgrade.count > before.upgrade.count);
+    assert!(after.build.count > before.build.count);
 }
 
 #[test]

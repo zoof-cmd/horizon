@@ -73,6 +73,24 @@ impl ChunkRecord {
             result
         })
     }
+    /// The same decoding path as `nbt`, with wall time for decompression and NBT parsing.
+    pub fn nbt_timed(&self, limits: Limits) -> (io::Result<NamedTag>, u64, u64) {
+        NBT_DECODE_BUFFER.with_borrow_mut(|bytes| {
+            bytes.clear();
+            let started = std::time::Instant::now();
+            let decoded = self
+                .compression
+                .decode_into(&self.compressed, limits.max_bytes, bytes);
+            let decompress = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+            let started = std::time::Instant::now();
+            let root = match nbt::read_named(bytes, limits) {
+                Ok((root, _)) => Ok(root),
+                Err(e) => Err(decoded.err().unwrap_or_else(|| invalid(e.to_string()))),
+            };
+            let parse = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+            (root, decompress, parse)
+        })
+    }
 }
 
 /// What a region file's bytes are kept in: the file, or in tests a disk that
@@ -1188,6 +1206,27 @@ impl Drop for RegionWriter {
 mod tests {
     use super::*;
     use std::rc::Rc;
+
+    #[test]
+    fn timed_nbt_matches_normal_decode_and_errors() {
+        let root = NamedTag {
+            name: "".into(),
+            tag: nbt::Tag::compound([("xPos", nbt::Tag::Int(12))]),
+        };
+        let record = ChunkRecord::from_nbt(&root, Compression::Zlib, 0, Limits::saved()).unwrap();
+        assert_eq!(
+            record.nbt(Limits::saved()).unwrap().tag,
+            record.nbt_timed(Limits::saved()).0.unwrap().tag
+        );
+        let invalid = ChunkRecord {
+            compressed: vec![1, 2, 3],
+            ..record
+        };
+        assert_eq!(
+            invalid.nbt(Limits::saved()).unwrap_err().kind(),
+            invalid.nbt_timed(Limits::saved()).0.unwrap_err().kind()
+        );
+    }
 
     /// The pre-hint allocator: first fit from sector 0. The hint must keep
     /// producing exactly its placements.
