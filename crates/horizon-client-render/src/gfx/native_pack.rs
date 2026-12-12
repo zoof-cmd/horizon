@@ -8,6 +8,118 @@ use glam::Mat4;
 use horizon_shader_api::check::CheckedStage;
 use horizon_shader_api::{Jitter, Report, StageKind};
 
+/// Refuse unsupported required features before making any of the pack's pipelines.
+pub(super) fn required_capabilities(
+    manifest: &horizon_shader_api::Manifest,
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+) -> Result<(), String> {
+    let info = adapter.get_info();
+    let format = wgpu::TextureFormat::R32Float;
+    let usages = if device
+        .features()
+        .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+    {
+        adapter.get_texture_format_features(format).allowed_usages
+    } else {
+        format
+            .guaranteed_format_features(device.features())
+            .allowed_usages
+    };
+    if manifest.hiz.is_some()
+        && !usages.contains(
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+        )
+    {
+        return Err(format!(
+            "Hi-Z requires renderable R32Float on {:?}",
+            info.backend
+        ));
+    }
+    let compute = adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+        && device.limits().max_compute_invocations_per_workgroup > 0;
+    let ray_query = device
+        .features()
+        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+    check_requirements(&manifest.requires, info.backend, compute, ray_query)
+}
+
+fn check_requirements(
+    requirements: &[horizon_shader_api::manifest::Requirement],
+    backend: wgpu::Backend,
+    compute: bool,
+    ray_query: bool,
+) -> Result<(), String> {
+    use horizon_shader_api::manifest::Requirement;
+    for &requirement in requirements {
+        let supported = match requirement {
+            Requirement::Compute => compute,
+            // Naga's GLSL backend currently rejects textureLoad on depth textures.
+            Requirement::DepthLoad => backend != wgpu::Backend::Gl,
+            // These resources are not implemented yet: fail closed.
+            Requirement::Hiz | Requirement::History => false,
+            Requirement::RayQuery => ray_query,
+        };
+        if !supported {
+            return Err(format!(
+                "shader pack requires {:?}, unavailable on {backend:?}",
+                requirement.name()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod requirement_tests {
+    use super::{check_requirements, hiz_fit};
+    use horizon_shader_api::manifest::Requirement;
+
+    #[test]
+    fn required_capabilities_fail_closed_and_name_backend() {
+        use Requirement::*;
+        assert!(check_requirements(&[], wgpu::Backend::Gl, false, false).is_ok());
+        assert!(check_requirements(&[Compute], wgpu::Backend::Vulkan, true, false).is_ok());
+        for (requirement, backend, compute, ray) in [
+            (Compute, wgpu::Backend::Gl, false, false),
+            (DepthLoad, wgpu::Backend::Gl, true, false),
+            (RayQuery, wgpu::Backend::Vulkan, true, false),
+            (Hiz, wgpu::Backend::Vulkan, true, true),
+            (History, wgpu::Backend::Vulkan, true, true),
+        ] {
+            let error = check_requirements(&[requirement], backend, compute, ray).unwrap_err();
+            assert!(error.contains(requirement.name()));
+            assert!(error.contains(&format!("{backend:?}")));
+        }
+        assert!(check_requirements(&[RayQuery], wgpu::Backend::Vulkan, true, true).is_ok());
+    }
+
+    #[test]
+    fn hiz_allocation_follows_manifest_and_render_size() {
+        let head = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n[sky]\nfile = \"sky.wgsl\"\n";
+        let absent = horizon_shader_api::Manifest::parse(head).unwrap();
+        let present =
+            horizon_shader_api::Manifest::parse(&format!("{head}[hiz]\nstage = \"opaque\"\n"))
+                .unwrap();
+        assert_eq!(hiz_fit(absent.hiz.is_some(), None, [13, 7]), None);
+        assert_eq!(hiz_fit(present.hiz.is_some(), None, [13, 7]), Some(true));
+        assert_eq!(
+            hiz_fit(present.hiz.is_some(), Some([13, 7]), [13, 7]),
+            Some(false)
+        );
+        assert_eq!(
+            hiz_fit(present.hiz.is_some(), Some([13, 7]), [7, 4]),
+            Some(true)
+        );
+        assert_eq!(hiz_fit(absent.hiz.is_some(), Some([13, 7]), [13, 7]), None);
+    }
+}
+
 /// Failure to build a `NativePack`: either cancelled because a newer build superseded it, or
 /// refused with the reason to show the player.
 #[derive(Debug)]
@@ -74,6 +186,27 @@ pub struct NativePack {
     pub jitter: bool,
     /// With kept resources, what lets a rebuild keep them (`carry`).
     kept: Option<super::native_post::kept::Signature>,
+    /// Private until the pack-facing binding is implemented.
+    hiz: Option<PackHiZ>,
+}
+
+struct PackHiZ {
+    stage: horizon_shader_api::manifest::HiZStage,
+    pipelines: super::hiz::HiZPipelines,
+    pyramid: Option<super::hiz::HiZ>,
+}
+
+/// None means no resource; true means allocate or resize; false means reuse.
+fn hiz_fit(wanted: bool, current: Option<[u32; 2]>, size: [u32; 2]) -> Option<bool> {
+    wanted.then_some(current != Some(size))
+}
+
+impl PackHiZ {
+    fn fit(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+        if hiz_fit(true, self.pyramid.as_ref().map(|p| p.size), size) == Some(true) {
+            self.pyramid = Some(super::hiz::HiZ::new(device, size[0], size[1]));
+        }
+    }
 }
 
 /// What the game reads of the running pack's manifest beside its executor
@@ -505,7 +638,11 @@ impl NativePack {
             .find(|s| s.kind == StageKind::Material)
             .is_some_and(|s| s.reads("reflection"))
             && option_on(constants, option);
-        frame.reads_opaque = reads_opaque(&report.stages, report.manifest.post_opaque);
+        frame.reads_opaque = reads_opaque(&report.stages, report.manifest.post_opaque)
+            || report
+                .manifest
+                .hiz
+                .is_some_and(|h| h.stage == horizon_shader_api::manifest::HiZStage::Opaque);
         let fog = report.material_fog;
         let coverage = report.manifest.material_coverage;
         let keeps = |key: fn(&horizon_shader_api::Stage) -> Option<bool>| {
@@ -669,6 +806,11 @@ impl NativePack {
         labels.extend(weather_label);
         labels.extend(post.labels().into_iter().map(str::to_owned));
         let pack = Self {
+            hiz: report.manifest.hiz.map(|h| PackHiZ {
+                stage: h.stage,
+                pipelines: super::hiz::HiZPipelines::new(device, h.reduce),
+                pyramid: None,
+            }),
             traces: report.manifest.ray_tracing.is_some(),
             looks: terrain.looks.is_some(),
             jitter: match &report.manifest.jitter {
@@ -750,6 +892,12 @@ impl NativePack {
         if title {
             return;
         }
+        if let Some(hiz) = &mut self.hiz {
+            hiz.fit(device, [depth.width(), depth.height()]);
+            if let Some(pyramid) = &hiz.pyramid {
+                self.post.set_hiz(device, pyramid);
+            }
+        }
         if self.frame.fit_opaque(device, depth, color) {
             self.post.refresh_opaque(&self.frame);
         }
@@ -761,6 +909,28 @@ impl NativePack {
             [1, 1]
         };
         self.frame.fit_surface(device, size);
+    }
+
+    pub(super) fn copy_opaque(&self, copy: super::external::OpaqueCopy<'_>) {
+        let super::external::OpaqueCopy {
+            device,
+            encoder,
+            depth,
+            color,
+        } = copy;
+        self.frame.copy_world_opaque(super::external::OpaqueCopy {
+            device,
+            encoder: &mut *encoder,
+            depth,
+            color,
+        });
+        if let Some(hiz) = &self.hiz
+            && hiz.stage == horizon_shader_api::manifest::HiZStage::Opaque
+            && let Some(pyramid) = &hiz.pyramid
+        {
+            let view = self.frame.opaque_depth.create_view(&Default::default());
+            pyramid.build(device, encoder, &hiz.pipelines, &view);
+        }
     }
 
     /// The rain and snow through the pack's weather stage, in the world pass after translucent
@@ -793,6 +963,15 @@ impl NativePack {
             window,
             scene,
         } = post;
+        if let Some(hiz) = &mut self.hiz
+            && hiz.stage == horizon_shader_api::manifest::HiZStage::World
+        {
+            hiz.fit(device, size);
+            if let Some(pyramid) = &hiz.pyramid {
+                self.post.set_hiz(device, pyramid);
+                pyramid.build(device, encoder, &hiz.pipelines, depth);
+            }
+        }
         let scene = scene.and_then(|(scene, camera)| scene.traced(camera));
         self.post.run_chain(
             device,

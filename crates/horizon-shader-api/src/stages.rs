@@ -1991,6 +1991,23 @@ pub const MOTION_BINDING: u32 = 14;
 /// The opaque scene's reversed depth and linear color, available to opted-in post passes.
 pub const POST_OPAQUE_DEPTH_BINDING: u32 = 8;
 pub const POST_OPAQUE_COLOR_BINDING: u32 = 15;
+/// `[hiz]` post-only texture and mip count bindings.
+pub const HIZ_BINDING: u32 = 82;
+pub const HIZ_LEVELS_BINDING: u32 = 83;
+pub const HIZ_RESOURCES: [Resource; 2] = [
+    Resource {
+        binding: HIZ_BINDING,
+        name: "hiz",
+        ty: "var hiz: texture_2d<f32>",
+        doc: "The depth pyramid for a post pass with [hiz].",
+    },
+    Resource {
+        binding: HIZ_LEVELS_BINDING,
+        name: "hiz_levels",
+        ty: "var<uniform> hiz_levels: u32",
+        doc: "The number of mip levels in hiz.",
+    },
+];
 
 /// The motion guide's declarations, at `MOTION_BINDING`. The raw texture holds the engine's
 /// objects (`frame_gen/motion.wgsl`): z 1 a matched one with xy its delta, w 1 one with nothing
@@ -2138,6 +2155,14 @@ fn compute_entries(stage: &crate::Stage) -> String {
     let [x, y, z] = stage.workgroup.unwrap_or([1, 1, 1]);
     let size = match stage.dispatch {
         Some(crate::kept::Dispatch::Cells([a, b, c])) => format!("vec3<u32>({a}u, {b}u, {c}u)"),
+        Some(crate::kept::Dispatch::PixelsHalf) => {
+            "vec3<u32>(max((vec2<u32>(frame.resolution) + vec2<u32>(1u)) / 2u, vec2<u32>(1u)), 1u)"
+                .to_owned()
+        }
+        Some(crate::kept::Dispatch::PixelsQuarter) => {
+            "vec3<u32>(max((vec2<u32>(frame.resolution) + vec2<u32>(3u)) / 4u, vec2<u32>(1u)), 1u)"
+                .to_owned()
+        }
         _ => "vec3<u32>(vec2<u32>(frame.resolution), 1u)".to_owned(),
     };
     format!(
@@ -2554,6 +2579,14 @@ pub(crate) fn compose_traced(
             .any(|text| text.contains("horizon_view_direction"))
         {
             prelude += POST_VIEW_DIRECTION;
+        }
+    }
+    if kind == StageKind::Post && m.hiz.is_some() {
+        for resource in &HIZ_RESOURCES {
+            prelude += &format!(
+                "@group({GROUP}) @binding({}) {};\n",
+                resource.binding, resource.ty
+            );
         }
     }
     if kind == StageKind::Post && pack.manifest.motion.is_some() {

@@ -678,3 +678,17 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 - 2026-11-01: API 0.1 (additions): the material stage's `set_surface` and the post stage's `surface_at` and `scene_surface`: a normal, a smoothness and a value of the pack's own per pixel of solid terrain. Only a material stage that calls `set_surface` pays for the target.
 - 2026-11-01: API 0.1 (additions): `[[materials]] blocks`, ids by block, and `translucent`, moving an id's sprites into the translucent pass. `sprites` may be left out when `blocks` is there.
 - 2026-11-01: API 0.1 (additions): the `[vertex]` stage, `fn vertex(input: VertexInput) -> vec3<f32>`: waving plants and rolling water, in the world and the shadow map.
+# Required device capabilities
+
+An API 0.2 manifest may declare `requires = ["compute", "depth_load"]` at
+the root. Recognised names are `compute`, `depth_load`, `ray_query`, `hiz` and
+`history`; unknown or duplicate names are rejected. Horizon checks these
+before creating pack pipelines and reports the missing capability and backend.
+The previously running pack remains active if loading the new one fails.
+
+`compute` needs compute shaders on the selected device. `depth_load` is
+unavailable on the GL backend because its GLSL translation cannot currently
+compile depth `textureLoad`. `ray_query` needs the experimental feature
+enabled on the device, not merely offered by its adapter. `hiz` and `history`
+are reserved but unavailable until their engine resources are implemented.
+Existing packs without `requires` are unchanged.

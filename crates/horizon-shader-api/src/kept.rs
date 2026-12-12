@@ -198,6 +198,10 @@ impl Resource {
 pub enum Dispatch {
     /// `"pixels"`: one per texel of the render size R.
     Pixels,
+    /// `"pixels_half"`: one per texel at half resolution, rounded up.
+    PixelsHalf,
+    /// `"pixels_quarter"`: one per texel at quarter resolution, rounded up.
+    PixelsQuarter,
     /// `[x, y, z]` cells.
     Cells([u32; 3]),
 }
@@ -208,11 +212,30 @@ impl TryFrom<toml::Value> for Dispatch {
     fn try_from(v: toml::Value) -> Result<Self, String> {
         match v {
             toml::Value::String(s) if s == "pixels" => Ok(Dispatch::Pixels),
-            v => v
-                .try_into()
-                .map(Dispatch::Cells)
-                .map_err(|_| "dispatch is \"pixels\" or [x, y, z] cells".into()),
+            toml::Value::String(s) if s == "pixels_half" => Ok(Dispatch::PixelsHalf),
+            toml::Value::String(s) if s == "pixels_quarter" => Ok(Dispatch::PixelsQuarter),
+            v => v.try_into().map(Dispatch::Cells).map_err(|_| {
+                "dispatch is \"pixels\", \"pixels_half\", \"pixels_quarter\" or [x, y, z] cells"
+                    .into()
+            }),
         }
+    }
+}
+
+impl Dispatch {
+    /// The logical invocation extent at render size `size`.
+    pub fn cells(self, size: [u32; 2]) -> [u32; 3] {
+        let divisor = match self {
+            Self::Pixels => return [size[0], size[1], 1],
+            Self::PixelsHalf => 2,
+            Self::PixelsQuarter => 4,
+            Self::Cells(cells) => return cells,
+        };
+        [
+            size[0].div_ceil(divisor).max(1),
+            size[1].div_ceil(divisor).max(1),
+            1,
+        ]
     }
 }
 
@@ -344,11 +367,7 @@ pub fn invocations(s: &Stage) -> u64 {
     let (Some(workgroup), Some(dispatch)) = (s.workgroup, s.dispatch) else {
         return 0;
     };
-    let [w, h] = PIXELS_COUNTED_AS;
-    let cells = match dispatch {
-        Dispatch::Pixels => [w, h, 1],
-        Dispatch::Cells(cells) => cells,
-    };
+    let cells = dispatch.cells(PIXELS_COUNTED_AS);
     (cells.iter().zip(workgroup))
         .map(|(c, w)| u64::from(c.div_ceil(w)) * u64::from(w))
         .product()

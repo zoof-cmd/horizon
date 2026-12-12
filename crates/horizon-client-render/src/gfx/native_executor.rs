@@ -135,7 +135,7 @@ impl ExternalPipeline for NativePack {
     }
 
     fn copy_opaque(&self, copy: OpaqueCopy<'_>) {
-        self.frame.copy_world_opaque(copy);
+        NativePack::copy_opaque(self, copy);
     }
 
     fn draw_weather(
