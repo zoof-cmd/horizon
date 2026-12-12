@@ -27,6 +27,30 @@ const RECENT: usize = 50;
 const FLOOD_LINES: u32 = 100;
 const FLOOD_WINDOW: Duration = Duration::from_secs(60);
 
+/// Default Vulkan cache path relative to the game directory, unless the user chose one.
+pub fn default_vulkan_cache_path(existing: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    existing
+        .is_none()
+        .then(|| PathBuf::from(".horizon-cache").join("vk-pipeline-cache.bin"))
+}
+
+#[cfg(test)]
+mod vulkan_cache_path_tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn default_vulkan_cache_path_respects_user_setting_and_game_directory() {
+        let default = default_vulkan_cache_path(None).unwrap();
+        assert_eq!(
+            Path::new("game").join(default),
+            Path::new("game/.horizon-cache/vk-pipeline-cache.bin")
+        );
+        assert_eq!(default_vulkan_cache_path(Some(OsStr::new("custom"))), None);
+        assert_eq!(default_vulkan_cache_path(Some(OsStr::new(""))), None);
+    }
+}
+
 /// The platform data folder, shared with launcher command preparation.
 pub fn data_dir() -> PathBuf {
     horizon_mod_package::selection::data_dir_with(|key| std::env::var_os(key))

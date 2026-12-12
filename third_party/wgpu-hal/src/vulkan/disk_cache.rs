@@ -37,8 +37,17 @@ struct Shared {
 
 /// The device's cache, from the file when its header is this device's; None when the variable
 /// isn't set or the driver refuses a cache.
-pub(super) fn open(device: &ash::Device, properties: &vk::PhysicalDeviceProperties) -> Option<DiskCache> {
+pub(super) fn open(
+    device: &ash::Device,
+    properties: &vk::PhysicalDeviceProperties,
+) -> Option<DiskCache> {
     let path = PathBuf::from(std::env::var_os(VARIABLE)?);
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
     // Taken off the disk before the driver reads it: if data it doesn't like crashes it, the
     // next start doesn't load it again.
     let data = std::fs::read(&path)
@@ -100,7 +109,11 @@ impl DiskCache {
         let mut alive = self.shared.alive.lock();
         self.shared.save();
         *alive = false;
-        unsafe { self.shared.device.destroy_pipeline_cache(self.shared.raw, None) };
+        unsafe {
+            self.shared
+                .device
+                .destroy_pipeline_cache(self.shared.raw, None)
+        };
     }
 }
 
