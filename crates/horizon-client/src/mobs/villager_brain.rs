@@ -816,9 +816,8 @@ mod profession_jobs;
 pub use profession_jobs::poi_at;
 use profession_jobs::*;
 
-/// Tickets taken on a POI: by this villager's memories and by others'
-/// (counted once per search by [`others_tickets`]).
-fn tickets(m: &Mob, others: &crate::fast_hash::FxHashMap<[i32; 3], usize>, p: [i32; 3]) -> usize {
+/// Tickets taken on a POI: by this villager's memories and by others'.
+fn tickets(m: &Mob, others: usize, p: [i32; 3]) -> usize {
     let mut n = 0;
     if let Some(mm) = mem_ref(m) {
         for s in [
@@ -832,7 +831,7 @@ fn tickets(m: &Mob, others: &crate::fast_hash::FxHashMap<[i32; 3], usize>, p: [i
             }
         }
     }
-    n + others.get(&p).copied().unwrap_or(0)
+    n + others
 }
 /// The tickets the other living villagers' POIs take, by POI.
 pub(super) fn others_tickets(
@@ -898,6 +897,7 @@ fn pois_in_range(
     let mut found = Vec::new();
     // Every candidate asks how taken it is: count the others' once.
     let mut taken = None;
+    let mut indexed = None;
     let r2 = i64::from(radius) * i64::from(radius);
     let (cx, cz) = (c[0] >> 4, c[2] >> 4);
     let chunks = radius.div_euclid(16) + 1;
@@ -910,8 +910,21 @@ fn pois_in_range(
                     || (p[2] - c[2]).abs() > radius
                     || dist_sqr(p, c) > r2
                     || !poi_matches(m, f, poi, w.professions)
-                    || tickets(m, taken.get_or_insert_with(|| others_tickets(m, w)), p)
-                        >= poi.max_tickets()
+                    || tickets(
+                        m,
+                        if let Some(index) = w.village {
+                            indexed
+                                .get_or_insert_with(|| index.ticket_counts(w))
+                                .others_at(m.id, p)
+                        } else {
+                            taken
+                                .get_or_insert_with(|| others_tickets(m, w))
+                                .get(&p)
+                                .copied()
+                                .unwrap_or(0)
+                        },
+                        p,
+                    ) >= poi.max_tickets()
                 {
                     return;
                 }
@@ -1863,34 +1876,20 @@ impl B {
                 retries.retain(|(_, r)| now - r.previous < 400);
                 let w = cx.w;
                 let mut found = pois_in_range(m, w, *filter, 48, |_| true);
-                // The cache test runs on every candidate, in scan order.
-                let mut keep = Vec::new();
-                {
-                    let order = pois_scan_order(m, &found);
-                    for idx in order {
-                        let p = found[idx].1;
-                        let ok = match retries.iter_mut().find(|(q, _)| *q == p) {
-                            None => true,
-                            Some((_, r)) => {
-                                if now >= r.next {
-                                    r.mark(cx, now);
-                                    true
-                                } else {
-                                    false
-                                }
+                // The retry test runs on every candidate in the returned order.
+                retain_poi_candidates(&mut found, |p| {
+                    match retries.iter_mut().find(|(q, _)| *q == p) {
+                        None => true,
+                        Some((_, r)) => {
+                            if now >= r.next {
+                                r.mark(cx, now);
+                                true
+                            } else {
+                                false
                             }
-                        };
-                        if ok {
-                            keep.push(idx);
                         }
                     }
-                }
-                found = found
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(i, _)| keep.contains(i))
-                    .map(|(_, f)| f)
-                    .collect();
+                });
                 found.truncate(5);
                 if *poi == PoiFilter::Home {
                     found.retain(|(_, p)| w.prop(p[0], p[1], p[2], "occupied") != Some("true"));
@@ -3727,9 +3726,52 @@ fn close_doors(m: &mut Mob, cx: &mut Bx, from: Option<[i32; 3]>, to: Option<[i32
     }
     mem(m).doors_to_close.set(kept);
 }
-/// The scan order of POI candidates (before the nearest-first sort).
-fn pois_scan_order(_m: &Mob, found: &[(Poi, [i32; 3])]) -> Vec<usize> {
-    (0..found.len()).collect()
+/// Test every candidate in the existing nearest-first order, retaining that
+/// order and running the predicate even for candidates past the first five.
+fn retain_poi_candidates<T>(
+    found: &mut Vec<(T, [i32; 3])>,
+    mut accept: impl FnMut([i32; 3]) -> bool,
+) {
+    found.retain(|(_, pos)| accept(*pos));
+}
+
+#[cfg(test)]
+mod poi_candidate_filter_tests {
+    use super::retain_poi_candidates;
+
+    #[test]
+    fn filtering_matches_index_scan_including_candidates_after_first_five() {
+        // Already sorted by distance; equal-distance candidates retain scan order.
+        let input: Vec<_> = (0..16).map(|i| (i, [i / 2, 0, i % 2])).collect();
+        let mut old_calls = Vec::new();
+        let keep: Vec<_> = input
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, p))| {
+                old_calls.push(*p);
+                (i % 3 != 1).then_some(i)
+            })
+            .collect();
+        let mut expected: Vec<_> = input
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| keep.contains(i))
+            .map(|(_, value)| *value)
+            .collect();
+        let mut actual = input;
+        let mut calls = Vec::new();
+        retain_poi_candidates(&mut actual, |p| {
+            let i = calls.len();
+            calls.push(p);
+            i % 3 != 1
+        });
+        assert_eq!(calls, old_calls);
+        assert_eq!(actual, expected);
+        actual.truncate(5);
+        expected.truncate(5);
+        assert_eq!(actual, expected);
+        assert_eq!(calls.len(), 16);
+    }
 }
 /// Entity event 14: the client shows happy particles (with its own random,
 /// not the mob's).
