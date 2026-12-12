@@ -103,7 +103,10 @@ pub struct State {
     /// The parts' copy of the slots for this click plan; emptied by every mutation.
     pub(super) slot_snapshot: super::SlotSnapshot,
     pub(super) slots: Vec<Slot>,
-    pub(super) containers: [Vec<Option<ItemStack>>; 4],
+    pub(super) containers: [Vec<Option<ItemStack>>; 5],
+    /// What each slot of the `MODS` container is: the mod inventory slot's id and its index there
+    /// (an inventory menu with mod slots, [`Menu::set_mod_slots`]).
+    pub(super) mod_slots: Vec<(Arc<str>, usize)>,
     pub(super) grid_size: usize,
     pub(super) container_limits: Vec<Option<u32>>,
     pub carried: Option<ItemStack>,

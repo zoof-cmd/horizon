@@ -29,6 +29,7 @@ pub mod item_tooltip;
 pub mod menu;
 pub(crate) mod menu_slot;
 pub(crate) mod menu_slot_place;
+pub(crate) mod mod_inventory;
 // hidden: owned trading values are re-exported at the API root
 #[doc(hidden)]
 pub mod merchant;

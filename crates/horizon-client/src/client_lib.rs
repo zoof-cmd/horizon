@@ -132,6 +132,7 @@ pub mod locator_bar;
 pub mod lod_net;
 pub mod map_decoration_types;
 pub mod menu;
+pub mod mod_inventory;
 pub mod menu_extra_net;
 pub mod merchant;
 pub mod mobs;

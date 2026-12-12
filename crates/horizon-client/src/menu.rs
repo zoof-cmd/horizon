@@ -320,6 +320,9 @@ enum Role {
     ModResult,
     /// A slot the mod's screen leaves out: no click reaches it.
     Hidden,
+    /// A mod inventory slot of the inventory menu (Trinkets' `SurvivalTrinketSlot`): its
+    /// container is `MODS`, its rules the mods' `mod_inventory_slot_rules`.
+    ModInventory,
 }
 
 #[derive(Clone, Copy)]
@@ -433,6 +436,10 @@ pub(crate) const PLAYER: usize = 0;
 pub(crate) const MAIN: usize = 1;
 const GRID: usize = 2;
 const RESULT: usize = 3;
+/// The mod inventory slots an inventory menu shows after its own (`Menu::set_mod_slots`).
+const MODS: usize = 4;
+/// `InventoryMenu`'s own slots: the mod inventory slots come after them.
+pub const INVENTORY_MENU_SLOTS: usize = 46;
 /// `Container.getMaxStackSize`.
 const CONTAINER_MAX: u32 = 99;
 const OFFHAND: usize = 40;
@@ -525,7 +532,7 @@ pub const OUT_OF_BOUNDS: &str = "IndexOutOfBoundsException";
 
 impl Menu {
     pub fn new(kind: Kind) -> Self {
-        let mut containers: [Vec<Option<ItemStack>>; 4] = Default::default();
+        let mut containers: [Vec<Option<ItemStack>>; 5] = Default::default();
         containers[PLAYER] = vec![None; 41];
         let mut slots = Vec::new();
         let mut grid_size = 0;
@@ -853,6 +860,7 @@ impl Menu {
                 slot_snapshot: SlotSnapshot::default(),
                 slots,
                 containers,
+                mod_slots: Vec::new(),
                 grid_size,
                 container_limits: Vec::new(),
                 carried: None,
@@ -1514,6 +1522,35 @@ impl Menu {
         self.state.slots.len()
     }
 
+    /// Gives an inventory menu the mod inventory slots `slots` (id and index there, in menu
+    /// order) after its own 46, as Trinkets' `InventoryMenuMixin` adds its slots; empty ones.
+    /// Setting them again replaces them; any other menu keeps its slots.
+    pub fn set_mod_slots(&mut self, slots: Vec<(Arc<str>, usize)>) {
+        if self.state.kind != Kind::Inventory {
+            return;
+        }
+        self.touch();
+        self.state.slots.truncate(INVENTORY_MENU_SLOTS);
+        self.state.containers[MODS] = vec![None; slots.len()];
+        self.state
+            .slots
+            .extend((0..slots.len()).map(|index| Slot {
+                container: MODS,
+                index,
+                role: Role::ModInventory,
+            }));
+        self.state.mod_slots = slots;
+    }
+
+    /// The mod inventory slot (id and index there) menu slot `i` shows, if it is one.
+    pub fn mod_slot(&self, i: usize) -> Option<(&str, usize)> {
+        let slot = self.state.slots.get(i)?;
+        (slot.role == Role::ModInventory).then(|| {
+            let (id, index) = &self.state.mod_slots[slot.index];
+            (&**id, *index)
+        })
+    }
+
     pub fn slot(&self, i: usize) -> Option<&ItemStack> {
         let s = self.state.slots[i];
         self.state.containers[s.container][s.index].as_ref()
@@ -1633,6 +1670,7 @@ impl Menu {
             Role::MountEquip(slot) => self.mount_may_place(env, slot, stack),
             Role::Shulker => fits_inside_container_items(env.loop_context, stack),
             Role::Mod | Role::ModResult => self.state.slots[s].role == Role::Mod,
+            Role::ModInventory => true,
             Role::Hidden => false,
             Role::Fuel => Self::is_fuel(env, stack) || Self::is_bucket(stack),
             Role::Output | Role::CraftResult | Role::Inert => false,
@@ -1713,6 +1751,15 @@ impl Menu {
                 }
                 None => true,
             },
+            Role::ModInventory => {
+                let (Some(stack), Some(rules)) = (self.slot(s), env.slot_rules) else {
+                    return true;
+                };
+                let (id, index) = &self.state.mod_slots[self.state.slots[s].index];
+                let mut may_pickup = true;
+                rules.mod_inventory_slot_may_pickup(id, *index, stack, env.player, &mut may_pickup);
+                may_pickup
+            }
             _ => true,
         }
     }
@@ -1806,6 +1853,24 @@ impl Menu {
         own: bool,
         max: u32,
     ) -> (bool, u32) {
+        if self.state.slots[s].role == Role::ModInventory {
+            let (mut may_place, mut max_stack) = (own, max.min(Self::max_stack(env, stack)));
+            if let Some(rules) = env.slot_rules {
+                let (id, index) = &self.state.mod_slots[self.state.slots[s].index];
+                rules.mod_inventory_slot_rule(
+                    id,
+                    *index,
+                    stack,
+                    env.player,
+                    &mut may_place,
+                    &mut max_stack,
+                );
+            }
+            return (
+                may_place,
+                max_stack.clamp(1, CONTAINER_MAX).min(Self::max_stack(env, stack)),
+            );
+        }
         let Some(id) = self.registry_id() else {
             return (own, max.min(Self::max_stack(env, stack)));
         };
@@ -2787,7 +2852,28 @@ impl Menu {
                 after_take = true;
                 let equip = Self::equip(env, &clicked);
                 let armor_free = |m: &Self, eq: usize| !m.has_item(8 - eq);
-                if index == 0 {
+                // Trinkets' InventoryMenuMixin.quickMove, ahead of vanilla's: a mod slot's
+                // stack goes to the inventory and hotbar; an inventory or hotbar stack first
+                // fills each mod slot that takes it, in order, and vanilla's moves what is left.
+                let mods = INVENTORY_MENU_SLOTS..total;
+                if (9..45).contains(&index) && !mods.is_empty() {
+                    for i in mods {
+                        if stack.count > 0 && self.may_place(env, i, &stack) {
+                            self.move_to(env, &mut stack, i, i + 1, false);
+                        }
+                    }
+                    if stack.count == 0 {
+                        let slot = self.state.slots[index];
+                        self.state.containers[slot.container][slot.index] = None;
+                        self.slot_changed(env, index);
+                        return None;
+                    }
+                }
+                if index >= INVENTORY_MENU_SLOTS {
+                    if !self.move_to(env, &mut stack, 9, 45, false) {
+                        return None;
+                    }
+                } else if index == 0 {
                     if !self.move_to(env, &mut stack, 9, 45, true) {
                         return None;
                     }
@@ -4961,6 +5047,7 @@ pub(crate) mod tests {
     mod crafted_stat_tests;
     mod hook_result_tests;
     mod mod_grid_tests;
+    mod mod_inventory_slot_tests;
 
     /// Extra sources (`native_recipe_sources`) count as more inventory: the
     /// grid fills as the table's does when the player holds what the sources

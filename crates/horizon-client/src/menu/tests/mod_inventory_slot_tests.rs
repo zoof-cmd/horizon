@@ -1,0 +1,119 @@
+//! Mod inventory slots in the inventory menu (Trinkets' `SurvivalTrinketSlot` and its
+//! `InventoryMenuMixin.quickMove`).
+
+use super::*;
+
+/// A ring slot that takes only gold ingots, one at a time, and a cursed one that gives nothing
+/// back.
+struct RingRules;
+impl SlotRules for RingRules {
+    fn listens(&self, _: &str) -> bool {
+        false
+    }
+    fn rule(
+        &self,
+        _: &str,
+        _: usize,
+        _: &ItemStack,
+        _: SlotContext<'_>,
+        _: &mut bool,
+        _: &mut u32,
+    ) {
+    }
+    fn mod_inventory_slot_rule(
+        &self,
+        slot: &str,
+        _: usize,
+        stack: &ItemStack,
+        _: Option<u128>,
+        may_place: &mut bool,
+        max_stack: &mut u32,
+    ) {
+        if slot == "test:ring" {
+            *may_place = &*stack.item == "minecraft:gold_ingot";
+            *max_stack = 1;
+        }
+    }
+    fn mod_inventory_slot_may_pickup(
+        &self,
+        slot: &str,
+        _: usize,
+        _: &ItemStack,
+        _: Option<u128>,
+        may_pickup: &mut bool,
+    ) {
+        *may_pickup = slot != "test:cursed";
+    }
+}
+
+fn ring_menu(env: &Env) -> Menu {
+    let mut menu = Menu::new(Kind::Inventory);
+    menu.set_mod_slots(vec![
+        ("test:ring".into(), 0),
+        ("test:ring".into(), 1),
+        ("test:cursed".into(), 0),
+    ]);
+    menu.settle(env);
+    menu
+}
+
+/// The mod slots come after the menu's 46, each named by its id and index there.
+#[test]
+fn mod_slots_follow_the_inventory_menus_own() {
+    with_menu(Kind::Inventory, |env, _| {
+        let menu = ring_menu(env);
+        assert_eq!(menu.slot_count(), INVENTORY_MENU_SLOTS + 3);
+        assert_eq!(menu.mod_slot(45), None);
+        assert_eq!(menu.mod_slot(47), Some(("test:ring", 1)));
+        assert_eq!(menu.mod_slot(48), Some(("test:cursed", 0)));
+    });
+}
+
+/// A shift-click from the inventory fills each ring slot that takes the stack, one item each,
+/// before vanilla's move; what they don't take goes where vanilla puts it (the hotbar).
+#[test]
+fn a_shift_click_fills_the_mod_slots_that_take_it_first() {
+    with_menu(Kind::Inventory, |env, _| {
+        let rules = RingRules;
+        let env = &Env {
+            slot_rules: Some(&rules),
+            ..*env
+        };
+        let mut menu = ring_menu(env);
+        // Menu slot 9 is inventory slot 9.
+        menu.set_slot(env, 9, stack("gold_ingot", 5));
+        menu.click(env, 9, 0, Input::QuickMove).unwrap();
+        assert_eq!(menu.slot(46), stack("gold_ingot", 1).as_ref());
+        assert_eq!(menu.slot(47), stack("gold_ingot", 1).as_ref());
+        // The cursed slot takes anything, one stack up to the item's size.
+        assert_eq!(menu.slot(48), stack("gold_ingot", 3).as_ref());
+        assert_eq!(menu.slot(9), None);
+    });
+}
+
+/// The ring slot refuses an item its rule refuses, a cursed slot gives nothing back, and a
+/// shift-click out of a ring slot returns its stack to the inventory.
+#[test]
+fn mod_slot_rules_refuse_and_a_shift_click_takes_out() {
+    with_menu(Kind::Inventory, |env, _| {
+        let rules = RingRules;
+        let env = &Env {
+            slot_rules: Some(&rules),
+            ..*env
+        };
+        let mut menu = ring_menu(env);
+        menu.carried = stack("dirt", 1);
+        menu.click(env, 46, 0, Input::Pickup).unwrap();
+        assert_eq!(menu.slot(46), None);
+        assert_eq!(menu.carried, stack("dirt", 1));
+        menu.click(env, 48, 0, Input::Pickup).unwrap();
+        assert_eq!(menu.slot(48), stack("dirt", 1).as_ref());
+        menu.click(env, 48, 0, Input::Pickup).unwrap();
+        assert_eq!(menu.slot(48), stack("dirt", 1).as_ref());
+        assert_eq!(menu.carried, None);
+        menu.set_slot(env, 47, stack("gold_ingot", 1));
+        menu.click(env, 47, 0, Input::QuickMove).unwrap();
+        assert_eq!(menu.slot(47), None);
+        assert_eq!(menu.slot(9), stack("gold_ingot", 1).as_ref());
+    });
+}

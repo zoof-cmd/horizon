@@ -72,6 +72,30 @@ pub trait SlotRules {
         may_place: &mut bool,
         max_stack: &mut u32,
     );
+    /// The mods' `mod_inventory_slot_rules` for slot `index` of the mod inventory slot `slot`
+    /// (`trinkets:hand/ring`) of `player`'s inventory menu: the slot's own answers (any stack, up to
+    /// its own size) arrive in `may_place` and `max_stack`. None of the game's own menus has one.
+    fn mod_inventory_slot_rule(
+        &self,
+        _slot: &str,
+        _index: usize,
+        _stack: &ItemStack,
+        _player: Option<u128>,
+        _may_place: &mut bool,
+        _max_stack: &mut u32,
+    ) {
+    }
+    /// The mods' `mod_inventory_slot_may_pickup`: whether that slot gives up `stack` (a cursed
+    /// accessory does not); true arrives in `may_pickup`.
+    fn mod_inventory_slot_may_pickup(
+        &self,
+        _slot: &str,
+        _index: usize,
+        _stack: &ItemStack,
+        _player: Option<u128>,
+        _may_pickup: &mut bool,
+    ) {
+    }
 }
 
 /// What `AnvilUpdateEvent` asks about once `createResult` made vanilla's
