@@ -606,7 +606,25 @@ impl Shapes {
             .unwrap_or_default();
         let mut found = BTreeMap::new();
         for glob in globs {
-            for (path, _) in self.resolve(module, &format!("{glob}::{path}"), seen)? {
+            // A glob whose prefix cannot be resolved can recursively prepend itself forever.
+            // A revisit with a shorter suffix can still make progress and must remain searchable.
+            let prefix = format!("\0{glob}\0");
+            if seen.iter().any(|(scope, active)| {
+                scope == module
+                    && active.strip_prefix(&prefix).is_some_and(|previous| {
+                        path == previous
+                            || path
+                                .strip_suffix(previous)
+                                .is_some_and(|head| head.ends_with("::"))
+                    })
+            }) {
+                continue;
+            }
+            let active = (module.to_owned(), format!("{prefix}{path}"));
+            seen.insert(active.clone());
+            let result = self.resolve(module, &format!("{glob}::{path}"), seen);
+            seen.remove(&active);
+            for (path, _) in result? {
                 found.insert(path, true);
             }
         }
@@ -1654,6 +1672,34 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn unresolved_glob_prefix_does_not_grow_forever() {
+        let fixture = Fixture::new("");
+        fixture.put(
+            "crates/horizon-items/Cargo.toml",
+            "[package]\nname = 'horizon-items'\nversion = '0.1.0'\n",
+        );
+        // Same external glob as horizon-client/src/launcher_backend.rs: Shapes only indexes
+        // horizon-* packages, so meridian_launcher is not among its roots.
+        fixture.put(
+            "crates/horizon-items/src/lib.rs",
+            "mod local { pub struct Found; } pub use local::*; pub use meridian_launcher::*;",
+        );
+        let mut shapes = Shapes::new(&fixture.0).unwrap();
+        assert!(
+            shapes
+                .resolve("horizon_items", "Unknown", &mut BTreeSet::new())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            shapes
+                .resolve("horizon_items", "Found", &mut BTreeSet::new())
+                .unwrap(),
+            BTreeMap::from([("horizon_items::local::Found".into(), true)])
+        );
     }
 
     #[test]

@@ -17,6 +17,28 @@ pub fn build_client(
     progress: impl Fn(Step),
     registry_consent: impl Fn(&RegistryInventory) -> bool,
 ) -> Result<PathBuf, String> {
+    build_client_with_consent(base, home, profile, progress, registry_consent, false)
+}
+
+/// CI entry point: run the ordinary per-mod consent check on the staged source.
+pub fn build_client_consented(
+    base: &str,
+    home: &Path,
+    profile: Option<Profile>,
+    progress: impl Fn(Step),
+    registry_consent: impl Fn(&RegistryInventory) -> bool,
+) -> Result<PathBuf, String> {
+    build_client_with_consent(base, home, profile, progress, registry_consent, true)
+}
+
+fn build_client_with_consent(
+    base: &str,
+    home: &Path,
+    profile: Option<Profile>,
+    progress: impl Fn(Step),
+    registry_consent: impl Fn(&RegistryInventory) -> bool,
+    check_consent: bool,
+) -> Result<PathBuf, String> {
     CANCEL.store(false, Ordering::Relaxed);
     logged(String::clone, &progress, |cache| {
         let lease = cache.map_err(str::to_owned)?;
@@ -36,6 +58,7 @@ pub fn build_client(
                     Target::Client,
                     BuildOptions {
                         skip,
+                        check_consent,
                         registry_consent: Some(&registry_consent),
                         ..BuildOptions::default()
                     },

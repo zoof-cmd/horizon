@@ -146,7 +146,7 @@ fn install_base(args: &Args, tag: &str) -> Result<(), String> {
     fs::write(dir.join(".installed"), "").map_err(|e| e.to_string())
 }
 
-fn run(args: Args) -> Result<PathBuf, String> {
+fn run(args: Args, ci: bool) -> Result<PathBuf, String> {
     // Before anything of the launcher's library reads them.
     std::env::set_var("HORIZON_LAUNCHER_HOME", &args.work);
     std::env::set_var("HORIZON_LAUNCHER_DEVELOPER_SDK", &args.sdk);
@@ -159,25 +159,57 @@ fn run(args: Args) -> Result<PathBuf, String> {
     // Zoof Launcher's builds are a fork's commits, which no published mod pins: try them all, and
     // leave out the ones that don't compile.
     native_mods::try_other_pins(true);
-    native_mods::headless::build_client(
-        &tag,
-        &args.home,
-        None,
-        |step| {
-            let progress = step.progress();
-            line(serde_json::json!({
-                "label": step.label(),
-                "stage": format!("{:?}", progress.stage).to_lowercase(),
-                "fraction": progress.fraction,
-            }));
-        },
+    if ci {
+        horizon_launcher::backend::Settings::load().allow_native_mods()?;
+        native_mods::trust_native_code();
+    }
+    let left_out = std::cell::RefCell::new(None);
+    let progress = |step: native_mods::Step| {
+        if ci && matches!(&step, native_mods::Step::LeftOut(_)) {
+            *left_out.borrow_mut() = Some(step.label());
+        }
+        let progress = step.progress();
+        line(serde_json::json!({
+            "label": step.label(),
+            "stage": format!("{:?}", progress.stage).to_lowercase(),
+            "fraction": progress.fraction,
+        }));
+    };
+    let consent = |_: &native_mods::RegistryInventory| true;
+    let built = if ci {
+        native_mods::headless::build_client_consented(&tag, &args.home, None, &progress, consent)
+    } else {
         // The player allowed native mods in Zoof Launcher; their crates come from crates.io.
-        |_| true,
-    )
+        native_mods::headless::build_client(&tag, &args.home, None, &progress, consent)
+    }?;
+    if let Some(reason) = left_out.into_inner() {
+        return Err(reason);
+    }
+    Ok(built)
 }
 
 fn main() {
-    let result = parse(std::env::args_os().skip(1)).and_then(run);
+    let result = parse(std::env::args_os().skip(1)).and_then(|args| run(args, false));
+    match result {
+        Ok(built) => line(serde_json::json!({ "built": built })),
+        Err(error) => {
+            line(serde_json::json!({ "error": error }));
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Separate CI command: the opt-in is deliberately not part of the player-facing command.
+pub fn ci_main() {
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let flag = "--i-consent-to-build-native-mods-in-ci";
+    let Some(position) = args.iter().position(|arg| arg == flag) else {
+        eprintln!("CI native code consent is required: {flag}");
+        std::process::exit(2);
+    };
+    args.remove(position);
+    eprintln!("CI operator explicitly consented to building the listed native mods and their dependencies.");
+    let result = parse(args.into_iter()).and_then(|args| run(args, true));
     match result {
         Ok(built) => line(serde_json::json!({ "built": built })),
         Err(error) => {

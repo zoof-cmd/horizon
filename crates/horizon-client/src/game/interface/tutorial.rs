@@ -618,19 +618,17 @@ impl super::Game<'_> {
                     Hint::CraftPlanks => "wooden_planks",
                     Hint::SocialInteractions => "social_interactions",
                 };
-                let mut icon = format!("gui/sprites/toast/{icon}");
+                let icon = format!("gui/sprites/toast/{icon}");
                 // Armorizon: on a phone, Move and Look show the touch art (once downloaded), not
                 // keys and a mouse.
                 #[cfg(any(target_os = "android", target_os = "ios"))]
-                if let Some(touch) = match t.hint {
+                let icon = match t.hint {
                     Hint::Move => Some("gui/bedrock/controls/up"),
                     Hint::Look => Some("gui/bedrock/ui/interact"),
                     _ => None,
                 }
                 .filter(|name| atlas.sprites.contains_key(*name))
-                {
-                    icon = touch.to_owned();
-                }
+                .map_or(icon, str::to_owned);
                 batch.sprite_scaled(atlas, &icon, x + 6.0, y + 6.0, 20.0, 20.0, u32::MAX);
                 let text_y = y + 7.0 + ((t.lines.len().max(2) - t.lines.len()) * 11) as f32 / 2.0;
                 for (n, (line, _)) in t.lines.iter().enumerate() {

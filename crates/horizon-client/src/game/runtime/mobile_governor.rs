@@ -2,6 +2,8 @@
 //! temporarily trims streaming render distance when available memory or device thermal
 //! headroom drops, restoring step by step once sustained headroom returns, without ever
 //! mutating the player's saved `render_distance` on disk.
+// Only Android's frame loop ticks the governor; elsewhere it is state that stays at rest.
+#![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use std::time::{Duration, Instant};
 
