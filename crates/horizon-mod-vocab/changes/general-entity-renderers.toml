@@ -1,0 +1,3 @@
+ids = ["hook:register_entity_renderers"]
+why = "Registered renderers now draw declared general entities resident in the single-player or LAN host game. Remote clients do not yet receive general entities; their networking remains open. The render state uses the row id and current rotation, the frame partial tick, age zero and no living state."
+migrate = "No migration is required. A general type without a registered renderer remains invisible."

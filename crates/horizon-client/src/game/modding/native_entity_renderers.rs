@@ -8,7 +8,8 @@
 //! The routes that read the table so far: the content mods' thrown types
 //! (`ProjectileKind::Thrown`, by [`ThrownType::slot`]) and the living types drawn as mobs (by
 //! their shared `MobType`, which the game's types never replace while it runs), whose renderer
-//! draws in place of the model and its vanilla layers. Each other entity family becomes a route of
+//! draws in place of the model and its vanilla layers, and resident general types (by catalog slot).
+//! Each other entity family becomes a route of
 //! its own; until then a registration for one of its types is kept and the type keeps its drawing.
 //! Each load also asks for the layers of the living renderers (`native_entity_layers`), which draw
 //! through the same guard ([`Game::guarded_entity_draw`]).
@@ -75,27 +76,34 @@ pub(super) struct EntityRendererTable {
     thrown: Vec<Option<Arc<Resolved<dyn EntityRenderer>>>>,
     /// By the address of the mob type the game shares with every mob of the type.
     living: FxHashMap<usize, Arc<Resolved<dyn EntityRenderer>>>,
+    /// By the frozen general entity type slot.
+    general: Vec<Option<Arc<Resolved<dyn EntityRenderer>>>>,
 }
 
 impl EntityRendererTable {
     /// The table for `registered`, with `thrown` the content mods' thrown types, `mobs` the
-    /// living types the game draws as mobs and `known` whether an id is any entity type; and the
+    /// living types the game draws as mobs, `general` the declared general types, and `known`
+    /// whether an id is any other entity type; and the
     /// ids of the registrations for no entity type, which it leaves out. A registration for a
     /// known type no route reads yet is kept silently: the type keeps its own drawing.
     pub(super) fn resolve(
         registered: &BTreeMap<String, Arc<dyn EntityRenderer>>,
         thrown: &[ThrownType],
         mobs: &HashMap<String, Arc<MobType>>,
+        general: &super::general::GeneralTypeCatalog,
         known: impl Fn(&str) -> bool,
     ) -> (Self, Vec<String>) {
         let mut table = Self {
             thrown: thrown.iter().map(|_| None).collect(),
             living: FxHashMap::default(),
+            general: (0..general.len()).map(|_| None).collect(),
         };
         let mut unknown = Vec::new();
         for (id, renderer) in registered {
             let resolved = || Arc::new(Resolved::new(renderer.clone()));
-            if let Some(t) = thrown.iter().find(|t| t.id == id) {
+            if let Some(slot) = general.slot(id) {
+                table.general[slot] = Some(resolved());
+            } else if let Some(t) = thrown.iter().find(|t| t.id == id) {
                 table.thrown[t.slot] = Some(resolved());
             } else if let Some(kind) = mobs.get(id).filter(|_| id != PLAYER) {
                 table.living.insert(Arc::as_ptr(kind) as usize, resolved());
@@ -117,6 +125,18 @@ impl EntityRendererTable {
     }
 }
 
+/// Renderers for a general pass, cloned once instead of locking for every row.
+fn general_renderers() -> Vec<Option<Arc<Resolved<dyn EntityRenderer>>>> {
+    let table = TABLE.read().unwrap_or_else(PoisonError::into_inner);
+    table.as_ref().map_or_else(Vec::new, |table| {
+        if table.general.iter().any(Option::is_some) {
+            table.general.clone()
+        } else {
+            Vec::new()
+        }
+    })
+}
+
 /// The renderer the last resource load resolved for the thrown type `t`, when a mod registered one.
 pub(in crate::game) fn thrown_renderer(
     t: &ThrownType,
@@ -136,6 +156,55 @@ pub(in crate::game) fn living_renderer(mob: &Mob) -> Option<Arc<Resolved<dyn Ent
 }
 
 impl Game<'_> {
+    /// Draws resident general rows for single-player and LAN hosts. Remote clients do not yet
+    /// receive these rows. The frame uses the row's id and current yaw/pitch; partial comes
+    /// from the frame, age defaults to zero (not stored), and living is None. Previous rotation
+    /// is not stored, so rotation cannot be interpolated. Position is interpolated separately.
+    pub(in crate::game) fn general_entity_geometry(
+        &self,
+        camera: DVec3,
+        alpha: f64,
+        out: &mut Vec<Vertex>,
+    ) {
+        let renderers = general_renderers();
+        if renderers.is_empty() {
+            return;
+        }
+        let catalog = super::general::general_type_catalog();
+        for row in &self.resident_entities.general.rows {
+            let Some(Some(renderer)) = renderers.get(row.type_slot) else {
+                continue;
+            };
+            if self.hides_as_camera(row.id) {
+                continue;
+            }
+            let at = row.previous.lerp(row.position, alpha);
+            let pos = DVec3::new(at.x, at.y, at.z);
+            let relative = pos - camera;
+            let (width, height) = catalog.dimensions(row.type_slot);
+            let range = ((width + height + width) / 3.0).max(1.0) * 64.0 * self.view_scale();
+            if relative.length_squared() >= range * range {
+                continue;
+            }
+            let block = [at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32];
+            let light = self.world.light(block[0], block[1], block[2]);
+            let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
+            let state: EntityRenderState = mod_api::__private::built::EntityRenderState {
+                id: row.id,
+                partial: alpha as f32,
+                age: 0.0,
+                yaw: row.rotation[0],
+                pitch: row.rotation[1],
+                living: None,
+            }
+            .into();
+            self.mark_motion(out.len(), (1 << 32) | u64::from(row.id));
+            self.mark_entity(out.len(), catalog.key(row.type_slot));
+            self.mod_entity_renderer_geometry(renderer, &state, relative, block, packed, out);
+        }
+        self.mark_motion(out.len(), 0);
+    }
+
     /// Resolves the registered renderers against the entity types of the resources now loaded, then
     /// asks for the living renderers' layers: at the first load and on every reload after it. A
     /// registration for no entity type is logged with its id.
@@ -146,6 +215,7 @@ impl Game<'_> {
             registered,
             horizon_client::projectiles::thrown_types(),
             self.res.mob_types(),
+            super::general::general_type_catalog(),
             |id| rows.contains(id),
         );
         for id in unknown {

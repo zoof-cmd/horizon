@@ -108,9 +108,13 @@ fn resolve(ids: &[&str]) -> (EntityRendererTable, Vec<String>) {
             )
         })
         .collect();
-    EntityRendererTable::resolve(&registered, &TYPES, &Default::default(), |id| {
-        ["minecraft:oak_boat", "ruby:bolt", "ruby:dart"].contains(&id)
-    })
+    EntityRendererTable::resolve(
+        &registered,
+        &TYPES,
+        &Default::default(),
+        &super::general::GeneralTypeCatalog::freeze(&[]).unwrap(),
+        |id| ["minecraft:oak_boat", "ruby:bolt", "ruby:dart"].contains(&id),
+    )
 }
 
 #[test]
@@ -319,4 +323,124 @@ fn a_failed_renderer_draws_the_item_until_a_resource_reload_resolves_it_again() 
             assert!(spike.iter().all(|v| (400.0..=401.0).contains(&above(v))));
         },
     );
+}
+
+/// A native general type reaches its renderer through the entity pass; a second declared type
+/// without a renderer produces nothing. Isolated because renderer registration freezes globally.
+#[test]
+#[ignore = "daily"]
+fn native_general_renderer_is_called_from_the_entity_pass() {
+    const CHILD: &str = "HORIZON_GENERAL_RENDERER_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "game::native_entity_renderers_tests::native_general_renderer_is_called_from_the_entity_pass",
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    use mod_api::{
+        GeneralEntityCategory, GeneralSavePolicy, Hooks, Registrar,
+        RegisterEntityRenderersEvent, RegistrationContext,
+    };
+    use std::sync::Mutex;
+    struct Draw(Arc<Mutex<Vec<EntityRenderState>>>);
+    impl EntityRenderer for Draw {
+        fn submit(
+            &self,
+            state: &EntityRenderState,
+            draw: &mut dyn BlockEntityDrawContext,
+        ) -> Result<(), String> {
+            self.0.lock().unwrap().push(*state);
+            assert!(raised_quad(draw, 0.0));
+            Ok(())
+        }
+    }
+    struct Native(Arc<Mutex<Vec<EntityRenderState>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Native {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            for id in ["rendered", "plain"] {
+                r.declare_general_entity(
+                    id,
+                    GeneralEntityCategory::Misc,
+                    0.8,
+                    1.9,
+                    GeneralSavePolicy::Save,
+                    true,
+                    8,
+                    3,
+                    1,
+                    &[],
+                )
+                .unwrap();
+            }
+        }
+        fn register_entity_renderers(
+            &self,
+            _: &RegistrationContext,
+            e: &mut RegisterEntityRenderersEvent<'_>,
+        ) {
+            e.renderers
+                .register("ruby:rendered".into(), Arc::new(Draw(self.0.clone())));
+        }
+    }
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    mod_platform::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::Registration);
+    let mods = vec![mod_api::ModEntry::new("ruby", Box::new(Native(heard.clone())))].into();
+    mod_platform::testing::with_mods(mods, || {
+        super::native_entity_refs::tests::with_client_game(|game| {
+            // The game fixture need not have a baked stone sprite.
+            game.gui.atlas.sprites.insert(
+                "block/stone".into(),
+                horizon_client::hud::Rect {
+                    u0: 0.0,
+                    v0: 0.0,
+                    u1: 1.0,
+                    v1: 1.0,
+                    w: 16,
+                    h: 16,
+                },
+            );
+            super::mods::register_entity_renderers(super::execution_role::ExecutionRole::Client);
+            game.resolve_entity_renderers();
+            let catalog = super::general::general_type_catalog();
+            for (id, key) in [(91, "ruby:rendered"), (92, "ruby:plain")] {
+                game.resident_entities.general.rows.push(super::general::GeneralRow {
+                    id,
+                    uuid: [id as i32, 0, 0, 0],
+                    join: horizon_client::join_seq::JoinSeq::UNJOINED,
+                    type_slot: catalog.slot(key).unwrap(),
+                    previous: horizon_core::geometry::Vec3::new(-1.5, 64.0, 0.5),
+                    position: feet(),
+                    velocity: horizon_core::geometry::Vec3::ZERO,
+                    rotation: [30.0, 15.0],
+                    fall_distance: 0.0,
+                    payload_version: 1,
+                    payload_bytes: Vec::new(),
+                    mount: None,
+                    attachment_lifetime: Default::default(),
+                });
+            }
+            let mut out = Vec::new();
+            game.mob_geometry(CAMERA, 0.5, &mut out);
+            let frames = heard.lock().unwrap();
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0].id, 91);
+            assert_eq!(
+                (frames[0].partial, frames[0].age, frames[0].yaw, frames[0].pitch),
+                (0.5, 0.0, 30.0, 15.0)
+            );
+            assert!(frames[0].living.is_none());
+            assert_eq!(out.len(), 4);
+            assert!((out[0].pos[0] - (-1.0)).abs() < 0.001, "interpolated position");
+        });
+    });
 }
