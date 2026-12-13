@@ -117,3 +117,45 @@ fn mod_slot_rules_refuse_and_a_shift_click_takes_out() {
         assert_eq!(menu.slot(9), stack("gold_ingot", 1).as_ref());
     });
 }
+
+/// A veto discards the complete plan, including cursor and ordinary inventory.
+#[test]
+fn a_vetoed_plan_preserves_every_item() {
+    with_menu(Kind::Inventory, |env, _| {
+        let rules = RingRules;
+        let env = &Env { slot_rules: Some(&rules), ..*env };
+        let mut menu = ring_menu(env);
+        menu.set_slot(env, 9, stack("gold_ingot", 5));
+        let plan = menu.plan_mod_inventory_click(env, 9, 0, Input::QuickMove).unwrap();
+        assert_eq!(plan.changes().len(), 3);
+        // A listener vetoes one change: dropping the plan is the rollback.
+        drop(plan);
+        assert_eq!(menu.slot(9), stack("gold_ingot", 5).as_ref());
+        assert_eq!(menu.slot(46), None);
+        assert_eq!(menu.slot(47), None);
+        assert_eq!(menu.slot(48), None);
+        assert_eq!(menu.carried, None);
+        let total = (0..menu.slot_count()).filter_map(|i| menu.slot(i)).map(|s| s.count).sum::<u32>()
+            + menu.carried.as_ref().map_or(0, |s| s.count);
+        assert_eq!(total, 5);
+        let plan = menu.plan_mod_inventory_click(env, 9, 0, Input::QuickMove).unwrap();
+        assert!(plan.commit(&mut menu));
+        assert_eq!(menu.slot(9), None);
+        assert_eq!(menu.slot(46), stack("gold_ingot", 1).as_ref());
+        assert_eq!(menu.slot(47), stack("gold_ingot", 1).as_ref());
+        assert_eq!(menu.slot(48), stack("gold_ingot", 3).as_ref());
+    });
+}
+
+#[test]
+fn a_stale_plan_cannot_overwrite_a_new_cursor() {
+    with_menu(Kind::Inventory, |env, _| {
+        let mut menu = ring_menu(env);
+        menu.carried = stack("gold_ingot", 2);
+        let plan = menu.plan_mod_inventory_click(env, 46, 0, Input::Pickup).unwrap();
+        menu.carried = stack("dirt", 1);
+        assert!(!plan.commit(&mut menu));
+        assert_eq!(menu.carried, stack("dirt", 1));
+        assert_eq!(menu.slot(46), None);
+    });
+}

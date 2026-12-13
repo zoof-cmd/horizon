@@ -33,6 +33,8 @@ mod bundle;
 pub mod container_items;
 pub use container_items::fits_inside_container_items;
 mod click;
+mod mod_inventory_transaction;
+pub use mod_inventory_transaction::{ModInventoryClick, ModSlotChange};
 mod storage;
 pub use storage::{MutationStamp, Snapshot};
 mod equip_movement;
