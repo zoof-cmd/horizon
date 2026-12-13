@@ -159,3 +159,48 @@ fn a_stale_plan_cannot_overwrite_a_new_cursor() {
         assert_eq!(menu.slot(46), None);
     });
 }
+
+#[test]
+fn planned_pickup_respects_slot_rules_and_cursor_limit() {
+    with_menu(Kind::Inventory, |env, _| {
+        let rules = RingRules;
+        let env = &Env { slot_rules: Some(&rules), ..*env };
+        let mut menu = ring_menu(env);
+        menu.carried = stack("dirt", 3);
+        let refused = menu.plan_mod_inventory_click(env, 46, 0, Input::Pickup).unwrap();
+        assert!(refused.changes().is_empty());
+        assert!(refused.commit(&mut menu));
+        assert_eq!(menu.carried, stack("dirt", 3));
+        assert_eq!(menu.slot(46), None);
+        menu.carried = stack("gold_ingot", 3);
+        let accepted = menu.plan_mod_inventory_click(env, 46, 0, Input::Pickup).unwrap();
+        assert_eq!(accepted.changes().len(), 1);
+        assert!(accepted.commit(&mut menu));
+        assert_eq!(menu.slot(46), stack("gold_ingot", 1).as_ref());
+        assert_eq!(menu.carried, stack("gold_ingot", 2));
+        // Discarding a take plan leaves the slot and cursor unchanged.
+        let veto = menu.plan_mod_inventory_click(env, 46, 0, Input::Pickup).unwrap();
+        assert_eq!(veto.changes().len(), 1);
+        drop(veto);
+        assert_eq!(menu.slot(46), stack("gold_ingot", 1).as_ref());
+        assert_eq!(menu.carried, stack("gold_ingot", 2));
+    });
+}
+
+#[test]
+fn planned_shift_click_moves_both_ways() {
+    with_menu(Kind::Inventory, |env, _| {
+        let rules = RingRules;
+        let env = &Env { slot_rules: Some(&rules), ..*env };
+        let mut menu = ring_menu(env);
+        menu.set_slot(env, 9, stack("gold_ingot", 1));
+        let into = menu.plan_mod_inventory_click(env, 9, 0, Input::QuickMove).unwrap();
+        assert!(into.commit(&mut menu));
+        assert_eq!(menu.slot(9), None);
+        assert_eq!(menu.slot(46), stack("gold_ingot", 1).as_ref());
+        let out = menu.plan_mod_inventory_click(env, 46, 0, Input::QuickMove).unwrap();
+        assert!(out.commit(&mut menu));
+        assert_eq!(menu.slot(9), stack("gold_ingot", 1).as_ref());
+        assert_eq!(menu.slot(46), None);
+    });
+}
