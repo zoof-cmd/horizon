@@ -6737,3 +6737,174 @@ mod network_settings_tests {
         assert_eq!(proxy_forwarding_of(&config), "none");
     }
 }
+
+fn read_mod_inventory(saved: Option<&horizon_core::nbt::Tag>) -> horizon_client::mod_inventory::ModInventory {
+    saved.and_then(|root| root.get(horizon_client::mod_inventory::SAVE_KEY))
+        .map(horizon_client::mod_inventory::ModInventory::from_nbt)
+        .unwrap_or_default()
+}
+
+fn write_mod_inventory(saved: &mut Option<horizon_core::nbt::Tag>, inventory: &horizon_client::mod_inventory::ModInventory) {
+    use horizon_core::nbt::{Compound, Tag};
+    if !matches!(saved, Some(Tag::Compound(_))) {
+        *saved = Some(Tag::Compound(Compound::new()));
+    }
+    if let Some(Tag::Compound(root)) = saved {
+        let key = horizon_client::mod_inventory::SAVE_KEY.into();
+        if let Some(tag) = inventory.to_nbt() {
+            root.insert(key, tag);
+        } else {
+            root.remove(&key);
+        }
+    }
+}
+
+impl Game<'_> {
+    fn player_mod_inventory(&self, player: PlayerRef) -> Option<horizon_client::mod_inventory::ModInventory> {
+        if !self.is_logical_server() { return None; }
+        Some(match self.player_handle_read(player)? {
+            PlayerRead::Acting { .. } => read_mod_inventory(self.level.player_extra.as_ref()),
+            PlayerRead::Guest(guest) => read_mod_inventory(guest.saved.as_ref()),
+        })
+    }
+
+    /// Sends a snapshot using the same item registries as other container packets.
+    fn send_mod_inventory(&mut self, uuid: u128, inventory: &horizon_client::mod_inventory::ModInventory) {
+        let Some(host) = self.lan.as_ref() else {
+            // A connectionless local host has no packet path.
+            self.mod_inventory = inventory.clone();
+            return;
+        };
+        let sync = host.hub.sync_data();
+        let encoded = inventory.to_sync(&sync.builtin, &sync.dynamic)
+            .and_then(|message| horizon_protocol::mod_inventory::encode(&message));
+        match encoded {
+            Ok(data) => {
+                self.native_send(uuid, C::CustomPayload(horizon_protocol::packets::configuration::CustomPayload {
+                    channel: horizon_protocol::mod_inventory::CHANNEL.into(), data,
+                }));
+            }
+            Err(error) => log::warn!("Horizon: cannot send mod inventory: {error}"),
+        }
+    }
+
+    /// Called after the joining player's saved record has been loaded and placed.
+    pub(in crate::game) fn send_joined_mod_inventory(&mut self, conn: u32) {
+        let Some((uuid, inventory)) = self.lan.as_ref().and_then(|host| host.hub.guest(conn))
+            .map(|guest| (guest.uuid, read_mod_inventory(guest.saved.as_ref()))) else { return };
+        if !inventory.slots().is_empty() {
+            self.send_mod_inventory(uuid, &inventory);
+        }
+    }
+
+    pub(super) fn player_mod_inventory_slots(&self, player: PlayerRef) -> Vec<mod_api::ModInventorySlot> {
+        self.player_mod_inventory(player).map(|inventory| inventory.slots().iter().map(|slot| {
+            let mut value = mod_api::ModInventorySlot::new(slot.id.to_string(), slot.count as u32);
+            if let Some(icon) = &slot.icon { value = value.with_icon(icon.to_string()); }
+            value
+        }).collect()).unwrap_or_default()
+    }
+
+    pub(super) fn player_mod_inventory_stack(&self, player: PlayerRef, slot: &str, index: u32) -> Option<ItemStack> {
+        self.player_mod_inventory(player)?.get(slot, index as usize).cloned()
+    }
+
+    pub(super) fn player_set_mod_inventory_slots(&mut self, player: PlayerRef, slots: Vec<mod_api::ModInventorySlot>) -> bool {
+        if self.player_write_gate(player).is_err() { return false; }
+        let Some(mut inventory) = self.player_mod_inventory(player) else { return false };
+        let slots = slots.into_iter().map(|slot| horizon_client::mod_inventory::ModInventorySlot {
+            id: slot.id.into(), count: slot.count as usize, icon: slot.icon.map(Into::into),
+        }).collect();
+        let displaced = inventory.set_slots(slots);
+        let valid = inventory.to_sync(
+            self.lan.as_ref().map(|h| &h.hub.sync_data().builtin).unwrap_or(&horizon_protocol::registry::Builtin::default()),
+            self.lan.as_ref().map(|h| &h.hub.sync_data().dynamic).unwrap_or(&horizon_protocol::registry::Dynamic::default()),
+        );
+        if valid.is_err() { return false; }
+        let mut changed = false;
+        self.native_as_player_handle(player, |game| {
+            for (id, index, stack) in &displaced {
+                if !game.mod_slot_will_change(player.entity(), id, *index, false, Some(stack.clone()), None, "reload") {
+                    return;
+                }
+            }
+            game.journal_player(player.uuid());
+            write_mod_inventory(&mut game.level.player_extra, &inventory);
+            for (id, index, stack) in displaced {
+                game.give_acting_stack(stack.clone(), Some(horizon_client::lan::playerdata::uuid_ints(player.uuid())));
+                game.mod_slot_changed(player.entity(), &id, index, false, Some(stack), None, "reload");
+            }
+            game.send_mod_inventory(player.uuid(), &inventory);
+            changed = true;
+        });
+        changed
+    }
+
+    pub(super) fn player_set_mod_inventory_stack(
+        &mut self, player: PlayerRef, slot: &str, index: u32, stack: Option<ItemStack>, source: &str,
+    ) -> bool {
+        if self.player_write_gate(player).is_err() { return false; }
+        let Some(mut inventory) = self.player_mod_inventory(player) else { return false };
+        let index = index as usize;
+        if inventory.position(slot, index).is_none() { return false; }
+        let old = inventory.get(slot, index).cloned();
+        let stack = stack.filter(|s| s.count > 0);
+        let mut changed = false;
+        self.native_as_player_handle(player, |game| {
+            if !game.mod_slot_will_change(player.entity(), slot, index, false, old.clone(), stack.clone(), source) { return; }
+            let Some(target) = inventory.get_mut(slot, index) else { return };
+            *target = stack.clone();
+            game.journal_player(player.uuid());
+            write_mod_inventory(&mut game.level.player_extra, &inventory);
+            game.mod_slot_changed(player.entity(), slot, index, false, old, stack, source);
+            game.send_mod_inventory(player.uuid(), &inventory);
+            changed = true;
+        });
+        changed
+    }
+}
+
+#[cfg(test)]
+mod mod_inventory_state_tests {
+    use super::*;
+    #[test]
+    fn saved_mod_inventory_survives_reload() {
+        let mut inventory = horizon_client::mod_inventory::ModInventory::default();
+        inventory.set_slots(vec![horizon_client::mod_inventory::ModInventorySlot {
+            id: "test:ring".into(), count: 2, icon: Some("test:icon".into()),
+        }]);
+        *inventory.get_mut("test:ring", 1).unwrap() = Some(ItemStack::new("minecraft:gold_ingot", 3));
+        let mut saved = None;
+        write_mod_inventory(&mut saved, &inventory);
+        assert_eq!(read_mod_inventory(saved.as_ref()), inventory);
+    }
+}
+
+#[cfg(test)]
+mod mod_inventory_hook_tests {
+    use super::*;
+    use mod_api::{Flow, Hooks, Host, ModEntry, ModSlotWillChangeEvent};
+    use mod_platform::testing::with_mods;
+
+    #[test]
+    #[ignore = "daily"]
+    fn vetoed_mod_inventory_change_preserves_saved_stack() {
+        struct Veto;
+        #[mod_api::__subscriptions]
+        impl Hooks for Veto {
+            fn mod_slot_will_change(&self, _: &dyn Host, _: &mut ModSlotWillChangeEvent<'_>) -> Flow {
+                Flow::Cancel
+            }
+        }
+        with_mods(vec![ModEntry::new("veto", Box::new(Veto))].into(), || {
+            super::super::native_guest_turn_tests::with_guests(|game| {
+                let player = game.player(13).unwrap();
+                assert!(game.player_set_mod_inventory_slots(player, vec![mod_api::ModInventorySlot::new("test:ring", 1)]));
+                assert!(!game.player_set_mod_inventory_stack(player, "test:ring", 0, Some(ItemStack::new("minecraft:stone", 1)), "equip"));
+                assert!(game.player_mod_inventory_stack(player, "test:ring", 0).is_none());
+                let guest = game.lan.as_ref().unwrap().hub.guest(13).unwrap();
+                assert!(read_mod_inventory(guest.saved.as_ref()).get("test:ring", 0).is_none());
+            });
+        });
+    }
+}
