@@ -173,6 +173,9 @@ impl Game<'_> {
     pub(super) fn slot_position(&self, i: usize) -> (f32, f32) {
         #[cfg(test)]
         SLOT_POSITIONS.with(|count| count.set(count.get() + 1));
+        if self.screen == Screen::Inventory && i >= horizon_client::mod_inventory::GAME_SLOTS {
+            return (-18.0, 8.0 + (i - horizon_client::mod_inventory::GAME_SLOTS) as f32 * 18.0);
+        }
         if self.creative_inventory_open()
             && let Some(position) = Creative::inventory_slot_position(i)
         {
@@ -329,6 +332,9 @@ impl Game<'_> {
         self.draw_slot_highlight(batch, front, ox + sx, oy + sy);
     }
     pub(super) fn slot_mut(&mut self, i: usize) -> &mut Option<ItemStack> {
+        if self.screen == Screen::Inventory && i >= horizon_client::mod_inventory::GAME_SLOTS {
+            return self.mod_inventory.slot_mut(i - horizon_client::mod_inventory::GAME_SLOTS).expect("visible mod slot");
+        }
         if i >= mount_menu::SADDLE {
             return self.mount_slot_mut(i);
         }
@@ -353,6 +359,10 @@ impl Game<'_> {
     /// What a slot shows: the crafting result slots are computed.
     pub(super) fn slot_view(&self, i: usize) -> Option<ItemStack> {
         match i {
+            i if self.screen == Screen::Inventory && i >= horizon_client::mod_inventory::GAME_SLOTS => {
+                let (slot, index) = self.mod_inventory.at(i - horizon_client::mod_inventory::GAME_SLOTS)?;
+                self.mod_inventory.get(&slot.id, index).cloned()
+            }
             200 => self.craft_result(),
             309 if matches!(self.container_kind(), Some(BlockEntity::Crafter(_))) => {
                 self.crafter_result()
@@ -425,6 +435,13 @@ impl Game<'_> {
                 );
             }
             let stack = self.slot_view(i);
+            if self.screen == Screen::Inventory && i >= horizon_client::mod_inventory::GAME_SLOTS {
+                batch.sprite(&self.gui.atlas, "gui/sprites/container/slot", ox + sx - 1.0, oy + sy - 1.0);
+                if stack.is_none() && let Some((slot, _)) = self.mod_inventory.at(i - horizon_client::mod_inventory::GAME_SLOTS) && let Some(icon) = &slot.icon {
+                    let key = icon.strip_prefix("minecraft:").unwrap_or(icon);
+                    batch.sprite(&self.gui.atlas, key, ox + sx, oy + sy);
+                }
+            }
             self.draw_slot_item(batch, drag.as_ref(), i, &stack, ox + sx, oy + sy);
         }
     }
@@ -695,7 +712,7 @@ impl Game<'_> {
                 self.craft_size * self.craft_size + 1 + if self.craft_size == 2 { 5 } else { 0 }
             }
         };
-        inventory + container
+        inventory + container + if self.screen == Screen::Inventory && self.container_kind().is_none() && self.craft_size == 2 { self.mod_inventory.len() } else { 0 }
     }
     /// 300.. are the open container's slots.
     pub(super) fn slots(&self) -> Vec<usize> {
@@ -756,6 +773,9 @@ impl Game<'_> {
                 v.extend((0..self.craft_size * self.craft_size).map(|i| 100 + i));
                 v.push(200);
                 if self.craft_size == 2 {
+                    if self.screen == Screen::Inventory {
+                        v.extend(horizon_client::mod_inventory::GAME_SLOTS..horizon_client::mod_inventory::GAME_SLOTS + self.mod_inventory.len());
+                    }
                     v.extend(500..505);
                 }
             }
