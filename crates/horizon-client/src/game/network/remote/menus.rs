@@ -28,6 +28,7 @@ impl Game<'_> {
         for &(slot, button, input) in ops {
             let slot = match slot {
                 None => -999,
+                Some(internal) if menu == "inventory" && internal >= horizon_client::mod_inventory::GAME_SLOTS && internal - horizon_client::mod_inventory::GAME_SLOTS < self.mod_inventory.len() => (46 + internal - horizon_client::mod_inventory::GAME_SLOTS) as i16,
                 Some(internal) => match Self::menu_slot_index(&menu, internal) {
                     Some(s) => s as i16,
                     None => return false,
@@ -74,7 +75,8 @@ impl Game<'_> {
     /// A prediction the server agrees with gets no answer at all.
     pub(super) fn remote_quick_move_unpredicted_body(&mut self, internal: usize) -> bool {
         let (container, menu) = self.remote_menu();
-        let Some(slot) = Self::menu_slot_index(&menu, internal) else {
+        let mapped = if menu == "inventory" && internal >= horizon_client::mod_inventory::GAME_SLOTS && internal - horizon_client::mod_inventory::GAME_SLOTS < self.mod_inventory.len() { Some(46 + internal - horizon_client::mod_inventory::GAME_SLOTS) } else { Self::menu_slot_index(&menu, internal) };
+        let Some(slot) = mapped else {
             return false;
         };
         let carried = self.carried.clone();

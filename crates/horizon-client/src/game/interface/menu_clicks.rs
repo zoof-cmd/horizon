@@ -226,6 +226,7 @@ impl Game<'_> {
         use horizon_client::menu::{Env, SlotRules};
         let kind = self.screen_menu_kind()?;
         let mut menu = self.screen_menu_model(kind);
+        if kind == horizon_client::menu::Kind::Inventory && self.screen == Screen::Inventory { menu.set_mod_slots(self.mod_inventory.menu_slots()); }
         (slot < menu.slot_count()).then_some(())?;
         // A mod screen's hidden slots (`native_screen_slots`) are not in the
         // menu the server keeps either: nothing can go there.
@@ -362,6 +363,7 @@ impl Game<'_> {
             table: bool,
             cells: usize,
             plain: bool,
+            mod_count: usize,
         }
         impl Map {
             fn main(&self) -> usize {
@@ -374,6 +376,7 @@ impl Game<'_> {
             fn to_menu(self, g: usize) -> Option<usize> {
                 let main = self.main();
                 if self.plain {
+                    if !self.table && g >= horizon_client::mod_inventory::GAME_SLOTS && g - horizon_client::mod_inventory::GAME_SLOTS < self.mod_count { return Some(46 + g - horizon_client::mod_inventory::GAME_SLOTS); }
                     match g {
                         200 => Some(0),
                         100..109 if g - 100 < self.cells => Some(1 + g - 100),
@@ -395,6 +398,7 @@ impl Game<'_> {
             fn to_game(self, i: usize) -> Option<usize> {
                 let main = self.main();
                 if self.plain {
+                    if !self.table && (46..46 + self.mod_count).contains(&i) { return Some(horizon_client::mod_inventory::GAME_SLOTS + i - 46); }
                     match i {
                         0 => None,
                         1..=9 if i - 1 < self.cells => Some(100 + i - 1),
@@ -417,6 +421,7 @@ impl Game<'_> {
             return false;
         };
         let mut menu = self.screen_menu_model(kind);
+        if kind == horizon_client::menu::Kind::Inventory && self.screen == Screen::Inventory { menu.set_mod_slots(self.mod_inventory.menu_slots()); }
         let anvil_open = kind == Kind::Anvil;
         let merchant_open = kind == Kind::Merchant;
         // Menu slot -> game slot, for every menu slot.
@@ -473,6 +478,7 @@ impl Game<'_> {
                     table: kind == Kind::Crafting,
                     cells: self.craft_size * self.craft_size,
                     plain,
+                    mod_count: if kind == Kind::Inventory && self.screen == Screen::Inventory { self.mod_inventory.len() } else { 0 },
                 };
                 plain_map = Some(map);
                 (0..menu.slot_count()).map(|i| map.to_game(i)).collect()

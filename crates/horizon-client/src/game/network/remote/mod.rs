@@ -1797,7 +1797,12 @@ fn predict_clicks(
     for &(slot, button, input) in clicks {
         let before = menu_items(m);
         let thrown = m.dropped.len();
-        m.click(env, i32::from(slot), button, input).ok()?;
+        if m.kind() == horizon_client::menu::Kind::Inventory && m.slot_count() > horizon_client::menu::INVENTORY_MENU_SLOTS {
+            let plan = m.plan_mod_inventory_click(env, i32::from(slot), button, input).ok()?;
+            if !plan.commit(m) { return None; }
+        } else {
+            m.click(env, i32::from(slot), button, input).ok()?;
+        }
         dropped |= m.dropped.len() > thrown;
         let changed = changed_slots(&before, m);
         predicted.push((slot, button, input, changed, m.carried.clone()));
