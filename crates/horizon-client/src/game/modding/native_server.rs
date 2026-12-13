@@ -6738,13 +6738,13 @@ mod network_settings_tests {
     }
 }
 
-fn read_mod_inventory(saved: Option<&horizon_core::nbt::Tag>) -> horizon_client::mod_inventory::ModInventory {
+pub(in crate::game) fn read_mod_inventory(saved: Option<&horizon_core::nbt::Tag>) -> horizon_client::mod_inventory::ModInventory {
     saved.and_then(|root| root.get(horizon_client::mod_inventory::SAVE_KEY))
         .map(horizon_client::mod_inventory::ModInventory::from_nbt)
         .unwrap_or_default()
 }
 
-fn write_mod_inventory(saved: &mut Option<horizon_core::nbt::Tag>, inventory: &horizon_client::mod_inventory::ModInventory) {
+pub(in crate::game) fn write_mod_inventory(saved: &mut Option<horizon_core::nbt::Tag>, inventory: &horizon_client::mod_inventory::ModInventory) {
     use horizon_core::nbt::{Compound, Tag};
     if !matches!(saved, Some(Tag::Compound(_))) {
         *saved = Some(Tag::Compound(Compound::new()));
@@ -6769,7 +6769,7 @@ impl Game<'_> {
     }
 
     /// Sends a snapshot using the same item registries as other container packets.
-    fn send_mod_inventory(&mut self, uuid: u128, inventory: &horizon_client::mod_inventory::ModInventory) {
+    pub(in crate::game) fn send_mod_inventory(&mut self, uuid: u128, inventory: &horizon_client::mod_inventory::ModInventory) {
         let Some(host) = self.lan.as_ref() else {
             // A connectionless local host has no packet path.
             self.mod_inventory = inventory.clone();

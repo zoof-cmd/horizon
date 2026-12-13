@@ -180,6 +180,14 @@ impl Game<'_> {
         menu: &mut Menu,
         op: impl FnOnce(&mut Menu, &Env) -> R,
     ) -> Option<R> {
+        self.guest_menu_op_checked(gi, menu, op, |_, _, _| true)
+    }
+
+    fn guest_menu_op_checked<R>(
+        &mut self, gi: usize, menu: &mut Menu,
+        op: impl FnOnce(&mut Menu, &Env) -> R,
+        check: impl FnOnce(&mut Self, &mut Menu, &mut R) -> bool,
+    ) -> Option<R> {
         self.lan.as_ref()?;
         // Crafting and cartography read and derive this level's saved maps.
         let maps = matches!(
@@ -232,8 +240,9 @@ impl Game<'_> {
         load_player(menu, &host.hub.guests[gi]);
         menu.brewed_potion_hook = !mod_api::__private::mods().is_empty();
         menu.item_smelted_hook = menu.brewed_potion_hook;
-        let result = op(menu, &env);
+        let mut result = op(menu, &env);
         drop(parts);
+        if !check(self, menu, &mut result) { return None; }
         self.guest_bundle_sounds(gi, std::mem::take(&mut menu.player_sounds));
         if let Some(maps) = maps {
             self.register_made_maps(maps);
@@ -379,6 +388,92 @@ impl Game<'_> {
         }
     }
 
+    /// A click with mod slots: plan first, then veto all changes before committing any.
+    fn lan_inventory_mod_click(&mut self, conn: u32, gi: usize, p: &play::ContainerClick) -> bool {
+        use horizon_client::menu::INVENTORY_MENU_SLOTS;
+        let Some((uuid, inventory, grid)) = self.lan.as_ref().and_then(|host| host.hub.guest(conn))
+            .map(|guest| (guest.uuid, super::native_server::read_mod_inventory(guest.saved.as_ref()), guest.craft_grid.clone())) else { return true };
+        let Some(host) = self.lan.as_mut() else { return true };
+        let mut menu = host.menus.entry(conn).or_default().crafting.inventory.take()
+            .unwrap_or_else(|| Box::new(Menu::new(Kind::Inventory)));
+        let slots = inventory.menu_slots();
+        let same = menu.slot_count() == INVENTORY_MENU_SLOTS + slots.len()
+            && slots.iter().enumerate().all(|(i, (id, index))| menu.mod_slot(INVENTORY_MENU_SLOTS + i) == Some((&**id, *index)));
+        if !same { menu.set_mod_slots(slots.clone()); }
+        for (i, (id, index)) in slots.iter().enumerate() {
+            menu.load_slot(INVENTORY_MENU_SLOTS + i, inventory.get(id, *index).cloned());
+        }
+        let result = self.guest_menu_op_checked(gi, &mut menu, |menu, env| {
+            for (k, stack) in grid.into_iter().enumerate() { menu.set_slot(env, 1 + k, stack); }
+            let before = (0..menu.slot_count()).map(|i| menu.slot(i).cloned()).collect::<Vec<_>>();
+            let plan = menu.plan_mod_inventory_click(env, i32::from(p.slot), i32::from(p.button), input(p.input)).ok();
+            (before, plan)
+        }, |game, menu, (_, pending)| {
+            let Some(plan) = pending.take() else { return false };
+            let changes = plan.changes().to_vec();
+            if changes.is_empty() { return plan.commit(menu); }
+            let Some(player) = game.player(uuid) else { return false };
+            let mut committed = false;
+            game.native_as_player_handle(player, |game| {
+                let mut mod_inventory = super::native_server::read_mod_inventory(game.level.player_extra.as_ref());
+                for change in &changes {
+                    if mod_inventory.position(&change.id, change.index).is_none()
+                        || mod_inventory.get(&change.id, change.index) != change.old.as_ref()
+                        || !game.mod_slot_will_change(player.entity(), &change.id, change.index, false, change.old.clone(), change.new.clone(), "click") {
+                        return;
+                    }
+                }
+                if !plan.commit(menu) { return; }
+                game.journal_player(uuid);
+                for change in &changes {
+                    *mod_inventory.get_mut(&change.id, change.index).expect("slot checked") = change.new.clone();
+                }
+                // Make every player-visible part of the transaction live before changed hooks.
+                for i in 0..36 { game.inventory[i] = menu.player_item(i).cloned(); }
+                for (i, slot) in [39, 38, 37, 36].into_iter().enumerate() { game.armor[i] = menu.player_item(slot).cloned(); }
+                game.offhand = menu.player_item(40).cloned();
+                game.carried = menu.carried.clone();
+                for i in 0..4 { game.craft_grid[i] = menu.slot(i + 1).cloned(); }
+                super::native_server::write_mod_inventory(&mut game.level.player_extra, &mod_inventory);
+                for change in &changes {
+                    game.mod_slot_changed(player.entity(), &change.id, change.index, false, change.old.clone(), change.new.clone(), "click");
+                }
+                game.send_mod_inventory(uuid, &mod_inventory);
+                committed = true;
+            });
+            committed
+        });
+        let Some((before, _)) = result else {
+            if let Some(host) = self.lan.as_mut() {
+                *host.menus.entry(conn).or_default().crafting.inventory = Some(menu);
+                host.hub.send_inventory(gi);
+            }
+            self.send_mod_inventory(uuid, &inventory);
+            return true;
+        };
+        let changed: Vec<_> = (0..menu.slot_count()).filter(|&i| menu.slot(i) != before[i].as_ref()).collect();
+        let Some(host) = self.lan.as_ref() else { return true };
+        let name = host.hub.guests[gi].name.clone();
+        let mut result = menu.slot(0).cloned();
+        self.native_prepare_item_craft(uuid, &name, None, &mut result);
+        let env = self.menu_env();
+        menu.set_slot(&env, 0, result);
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.guests.update(gi, |guest| {
+                for k in 0..4 { guest.craft_grid[k] = menu.slot(1 + k).cloned(); }
+                guest.craft_result = menu.slot(0).cloned();
+            });
+            *host.menus.entry(conn).or_default().crafting.inventory = Some(menu);
+            host.hub.inventory_clicked(conn, p, &self.world, &changed);
+        }
+        // Also correct a client which predicted a change that the slot rules refused.
+        if let Some(inventory) = self.lan.as_ref().and_then(|host| host.hub.guest(conn))
+            .map(|guest| super::native_server::read_mod_inventory(guest.saved.as_ref())) {
+            self.send_mod_inventory(uuid, &inventory);
+        }
+        true
+    }
+
     /// A click on the guest's inventory menu (window 0): `InventoryMenu`,
     /// crafting grid included. False for other windows.
     pub(super) fn lan_inventory_click(&mut self, conn: u32, p: &play::ContainerClick) -> bool {
@@ -393,6 +488,9 @@ impl Game<'_> {
         };
         if host.hub.guests[gi].spectator() {
             return true;
+        }
+        if host.hub.guests[gi].saved.as_ref().and_then(|root| root.get(horizon_client::mod_inventory::SAVE_KEY)).is_some() {
+            return self.lan_inventory_mod_click(conn, gi, p);
         }
         let crafting = host.menus.entry(conn).or_default();
         let mut menu = crafting
