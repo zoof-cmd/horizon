@@ -2644,3 +2644,7 @@ mod empty_ingredient_placement_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "lan_crafting/mod_inventory_click_tests.rs"]
+mod mod_inventory_click_tests;
