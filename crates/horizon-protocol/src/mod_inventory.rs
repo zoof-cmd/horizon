@@ -30,18 +30,37 @@ pub struct Message {
     pub stacks: Vec<Option<Stack>>,
 }
 
-/// Encodes a valid message. Panics if the slot definitions or stacks violate
-/// the wire limits or the number of stacks does not match the definitions.
-pub fn encode(message: &Message) -> Vec<u8> {
-    assert!(message.slots.len() <= MAX_SLOT_TYPES);
-    let mut total = 0usize;
-    for slot in &message.slots {
-        assert!(slot.id.len() <= MAX_STRING_BYTES);
-        assert!(slot.icon.as_ref().is_none_or(|icon| icon.len() <= MAX_STRING_BYTES));
-        assert!(slot.count <= MAX_SLOTS_PER_TYPE);
-        total += slot.count;
+fn check_limit(n: usize, max: usize) -> Result<()> {
+    if n > max {
+        return Err(Error::new(format!("{n} elements is more than allowed {max}")));
     }
-    assert!(total <= MAX_STACKS && total == message.stacks.len());
+    Ok(())
+}
+
+/// Checks the definitions before allocating the stack list.
+pub fn validate_slots(slots: &[Slot]) -> Result<usize> {
+    check_limit(slots.len(), MAX_SLOT_TYPES)?;
+    let mut total = 0;
+    for slot in slots {
+        check_limit(slot.id.len(), MAX_STRING_BYTES)?;
+        check_limit(slot.count, MAX_SLOTS_PER_TYPE)?;
+        total += slot.count;
+        if total > MAX_STACKS {
+            return Err(Error::new("mod inventory: too many stacks"));
+        }
+        if let Some(icon) = &slot.icon {
+            check_limit(icon.len(), MAX_STRING_BYTES)?;
+        }
+    }
+    Ok(total)
+}
+
+/// Encodes a message, rejecting invalid slot definitions or stack counts.
+pub fn encode(message: &Message) -> Result<Vec<u8>> {
+    let total = validate_slots(&message.slots)?;
+    if total != message.stacks.len() {
+        return Err(Error::new("mod inventory: stack count does not match slots"));
+    }
     let mut w = Writer::new();
     w.varint(message.slots.len() as i32);
     for slot in &message.slots {
@@ -55,7 +74,7 @@ pub fn encode(message: &Message) -> Vec<u8> {
     for stack in &message.stacks {
         ItemSlot::write(stack, &mut w);
     }
-    w.data
+    Ok(w.data)
 }
 
 fn read_string(r: &mut Reader<'_>) -> Result<String> {
@@ -113,7 +132,7 @@ mod tests {
     #[test]
     fn round_trip_and_complete_input() {
         let message = sample();
-        let bytes = encode(&message);
+        let bytes = encode(&message).unwrap();
         assert_eq!(decode(&bytes).unwrap(), message);
         for end in 0..bytes.len() {
             assert!(decode(&bytes[..end]).is_err(), "cut at {end}");
@@ -121,6 +140,19 @@ mod tests {
         let mut extra = bytes;
         extra.push(0);
         assert!(decode(&extra).is_err());
+    }
+
+    #[test]
+    fn encode_rejects_each_limit_and_mismatched_stacks() {
+        let slot = Slot { id: "x".into(), count: 0, icon: None };
+        let message = |slots, stacks| Message { slots, stacks };
+        assert!(encode(&message(vec![slot.clone(); 257], vec![])).is_err());
+        assert!(encode(&message(vec![Slot { count: 65, ..slot.clone() }], vec![])).is_err());
+        assert!(encode(&message(vec![Slot { count: 64, ..slot.clone() }; 17], vec![])).is_err());
+        assert!(encode(&message(vec![Slot { id: "x".repeat(257), ..slot.clone() }], vec![])).is_err());
+        assert!(encode(&message(vec![Slot { icon: Some("x".repeat(257)), ..slot.clone() }], vec![])).is_err());
+        assert!(encode(&message(vec![Slot { count: 1, ..slot.clone() }], vec![])).is_err());
+        assert!(encode(&message(vec![slot], vec![None])).is_err());
     }
 
     #[test]
@@ -138,9 +170,10 @@ mod tests {
         for icon in [false, true] {
             let mut w = Writer::new();
             w.varint(1);
-            w.string(if icon { "x" } else { &"a".repeat(257) });
+            let long = "a".repeat(257);
+            w.string(if icon { "x" } else { &long });
             w.varint(0); w.bool(icon);
-            if icon { w.string(&"a".repeat(257)); }
+            if icon { w.string(&long); }
             assert!(decode(&w.data).is_err());
         }
     }

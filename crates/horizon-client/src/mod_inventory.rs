@@ -256,3 +256,95 @@ mod tests {
         assert_eq!(ModInventory::default().to_nbt(), None);
     }
 }
+impl ModInventory {
+    /// Builds the visible state using the connection's item and component registries.
+    /// Hidden stacks are not sent; invalid slot limits are reported before allocation.
+    pub fn to_sync(
+        &self,
+        builtin: &horizon_protocol::registry::Builtin,
+        dynamic: &horizon_protocol::registry::Dynamic,
+    ) -> horizon_protocol::Result<horizon_protocol::mod_inventory::Message> {
+        use horizon_protocol::mod_inventory::{Message, Slot, validate_slots};
+        let slots: Vec<Slot> = self.slots.iter().map(|slot| Slot {
+            id: slot.id.to_string(),
+            count: slot.count,
+            icon: slot.icon.as_ref().map(ToString::to_string),
+        }).collect();
+        let total = validate_slots(&slots)?;
+        let item_id = |name: &str| builtin.get("minecraft:item")
+            .and_then(|ids| ids.id(name)).unwrap_or(0);
+        let synced_id = |registry: &str, name: &str| builtin.get(registry)
+            .and_then(|ids| ids.id(name)).or_else(|| dynamic.id(registry, name));
+        let mut stacks = Vec::with_capacity(total);
+        for slot in &self.slots {
+            for index in 0..slot.count {
+                stacks.push(crate::lan::guest::stack_to_network(
+                    item_id, synced_id, &self.get(&slot.id, index).cloned(),
+                ));
+            }
+        }
+        Ok(Message { slots, stacks })
+    }
+
+    /// Rebuilds the displayed inventory from a complete snapshot. Unknown item
+    /// ids and non-positive counts are normalized as in other network packets.
+    pub fn from_sync(
+        message: &horizon_protocol::mod_inventory::Message,
+        builtin: &horizon_protocol::registry::Builtin,
+        dynamic: &horizon_protocol::registry::Dynamic,
+    ) -> horizon_protocol::Result<Self> {
+        let total = horizon_protocol::mod_inventory::validate_slots(&message.slots)?;
+        if total != message.stacks.len() {
+            return Err(horizon_protocol::Error::new("mod inventory: stack count does not match slots"));
+        }
+        let mut result = Self::default();
+        let mut at = 0;
+        for slot in &message.slots {
+            let id: Arc<str> = Arc::from(slot.id.as_str());
+            if result.slots.iter().any(|old| old.id == id) {
+                return Err(horizon_protocol::Error::new("mod inventory: duplicate slot id"));
+            }
+            let stacks: Vec<_> = message.stacks[at..at + slot.count].iter().map(|stack| {
+                stack.as_ref().and_then(|stack| {
+                    let decoded = crate::item_sync::from_network(stack, builtin, dynamic);
+                    (decoded.count > 0).then_some(decoded)
+                })
+            }).collect();
+            at += slot.count;
+            result.slots.push(ModInventorySlot {
+                id: id.clone(), count: slot.count,
+                icon: slot.icon.as_deref().map(Arc::from),
+            });
+            if stacks.iter().any(Option::is_some) {
+                result.stacks.insert(id, stacks);
+            }
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use horizon_protocol::registry::{Builtin, Dynamic, Ids};
+
+    #[test]
+    fn sync_round_trip_preserves_slots_and_stacks() {
+        let mut builtin = Builtin::default();
+        builtin.registries.insert("minecraft:item".into(), Ids::from_names(vec![
+            "minecraft:air".into(), "minecraft:gold_ingot".into(),
+        ]));
+        let dynamic = Dynamic::default();
+        let mut inventory = ModInventory::default();
+        inventory.set_slots(vec![
+            ModInventorySlot { id: "t:ring".into(), count: 3, icon: Some("t:gui/ring".into()) },
+            ModInventorySlot { id: "t:belt".into(), count: 1, icon: None },
+        ]);
+        *inventory.get_mut("t:ring", 2).unwrap() = Some(ItemStack::new("minecraft:gold_ingot", 3));
+        *inventory.get_mut("t:belt", 0).unwrap() = Some(ItemStack::new("minecraft:gold_ingot", 1));
+        let message = inventory.to_sync(&builtin, &dynamic).unwrap();
+        let bytes = horizon_protocol::mod_inventory::encode(&message).unwrap();
+        let read = horizon_protocol::mod_inventory::decode(&bytes).unwrap();
+        assert_eq!(ModInventory::from_sync(&read, &builtin, &dynamic).unwrap(), inventory);
+    }
+}
