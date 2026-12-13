@@ -41,6 +41,9 @@ impl Game<'_> {
             C::CustomPayload(p) if horizon_client::lan::recipes::viewer_channel(&p.channel) => {
                 self.remote_recipe_viewer(&p.channel, &p.data);
             }
+            C::CustomPayload(p) if p.channel == horizon_protocol::mod_inventory::CHANNEL => {
+                self.remote_mod_inventory(&p.data);
+            }
             // An anvil cost the data-slot short cannot hold, after that short.
             C::CustomPayload(p) if p.channel == horizon_protocol::anvil_cost::CHANNEL => {
                 self.remote_anvil_wide_cost(&p.data);
@@ -59,6 +62,7 @@ impl Game<'_> {
                 self.debug_charts.ping.log(delay);
             }
             C::Login(p) => {
+                self.mod_inventory = Default::default();
                 // A client's parts, from the tags it plays with.
                 if let Err(e) = self.resolve_parts() {
                     log::warn!("Horizon: {e}");

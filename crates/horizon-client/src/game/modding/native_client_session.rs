@@ -729,3 +729,19 @@ pub(super) mod tests {
         });
     }
 }
+
+impl Game<'_> {
+    pub(super) fn local_mod_inventory_slots(&self) -> Vec<mod_api::ModInventorySlot> {
+        self.mod_inventory.slots().iter().map(|slot| {
+            let mut out = mod_api::ModInventorySlot::new(slot.id.to_string(), slot.count as u32);
+            if let Some(icon) = &slot.icon {
+                out = out.with_icon(icon.to_string());
+            }
+            out
+        }).collect()
+    }
+
+    pub(super) fn local_mod_inventory_stack(&self, slot: &str, index: u32) -> Option<horizon_client::items::ItemStack> {
+        self.mod_inventory.get(slot, index as usize).cloned()
+    }
+}

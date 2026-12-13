@@ -7,7 +7,7 @@ use horizon_protocol::{
 #[test]
 fn every_registered_engine_codec_refuses_a_hostile_oversized_body() {
     type Rejects = fn(&[u8]) -> bool;
-    let cases: [(&str, Rejects); 13] = [
+    let cases: [(&str, Rejects); 14] = [
         ("minecraft:brand", |body| {
             let mut packet = Writer::new();
             packet.string("minecraft:brand");
@@ -29,6 +29,7 @@ fn every_registered_engine_codec_refuses_a_hostile_oversized_body() {
         ("horizon:menu_extra", |body| {
             protocol::menu_extra::decode(body).is_err()
         }),
+        ("horizon:mod_inventory", |body| protocol::mod_inventory::decode(body).is_err()),
         ("horizon:anvil_cost", |body| {
             protocol::anvil_cost::decode(body).is_err()
         }),
@@ -68,4 +69,16 @@ fn every_registered_engine_codec_refuses_a_hostile_oversized_body() {
     let mut offer = crate::lod_net::Offer::new(16).encode();
     offer.append(&mut body);
     assert!(crate::lod_net::Offer::decode(&offer).is_none());
+}
+
+#[test]
+fn mod_inventory_rejects_truncated_payload() {
+    let message = protocol::mod_inventory::Message {
+        slots: vec![protocol::mod_inventory::Slot { id: "t:ring".into(), count: 1, icon: None }],
+        stacks: vec![None],
+    };
+    let data = protocol::mod_inventory::encode(&message).unwrap();
+    for end in 0..data.len() {
+        assert!(protocol::mod_inventory::decode(&data[..end]).is_err());
+    }
 }

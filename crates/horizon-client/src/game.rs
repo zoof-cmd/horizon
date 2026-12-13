@@ -2056,6 +2056,7 @@ struct Game<'a> {
     adv_ui: advancements_screen::AdvUi,
     /// The Server Links screens' state (game/network/server_links.rs).
     links_ui: server_links::LinksUi,
+    mod_inventory: horizon_client::mod_inventory::ModInventory,
     camera_type: horizon_client::camera::CameraType,
     requested_camera_type: std::cell::Cell<Option<horizon_client::camera::CameraType>>,
     fangs: fangs::FangState,
@@ -11712,6 +11713,7 @@ impl<'a> Game<'a> {
             stats_ui: Default::default(),
             adv_ui: Default::default(),
             links_ui: Default::default(),
+            mod_inventory: Default::default(),
             camera_type: Default::default(),
             requested_camera_type: Default::default(),
             fangs: Default::default(),

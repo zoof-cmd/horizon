@@ -182,3 +182,24 @@ impl Game<'_> {
         }
     }
 }
+
+impl Game<'_> {
+    /// Apply only a complete snapshot from this connection's registries.
+    pub(super) fn remote_mod_inventory(&mut self, data: &[u8]) {
+        let Some(remote) = self.remote.as_ref() else { return };
+        let result = horizon_protocol::mod_inventory::decode(data).and_then(|message| {
+            for stack in message.stacks.iter().flatten() {
+                if !horizon_protocol::item::custom::permitted(stack, remote.registries.custom_components)? {
+                    return Err(horizon_protocol::Error::new("unnegotiated custom item components"));
+                }
+            }
+            horizon_client::mod_inventory::ModInventory::from_sync(
+                &message, &remote.builtin, &remote.registries,
+            )
+        });
+        match result {
+            Ok(inventory) => self.mod_inventory = inventory,
+            Err(error) => log::warn!("Horizon: invalid mod inventory payload: {error}"),
+        }
+    }
+}
