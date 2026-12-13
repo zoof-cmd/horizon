@@ -1,3 +1,3 @@
-ids = ["type:EntityRenderState", "method:EntityRenderState::set_render_data", "method:EntityRenderState::render_data"]
-why = "Entity render state can carry bounded, typed mod data over the native and wasm render boundary."
+ids = ["type:EntityRenderState", "method:EntityRenderState::set_render_data", "method:EntityRenderState::render_data", "hook:register_render_state_modifiers", "method:Hooks::register_render_state_modifiers", "type:RegisterRenderStateModifiersEvent", "type:EntityRenderStateModifier", "type:RenderStateModifiers"]
+why = "Native mods can attach bounded typed data to entity render states before submission; native and wasm renderers and layers can read it."
 migrate = "EntityRenderState is Clone rather than Copy; clone it when a second owned copy is needed."

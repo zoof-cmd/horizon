@@ -255,3 +255,60 @@ mod entity_state_tests {
         assert_eq!(other.render_data(&key), None);
     }
 }
+
+/// A native modifier that enriches one extracted entity state before rendering.
+/// Values stored in the state are also visible to wasm renderers and layers.
+pub trait EntityRenderStateModifier: Send + Sync + 'static {
+    /// Read the client and optional live entity, then attach owned values for this draw.
+    fn modify(
+        &self,
+        host: &dyn crate::ClientHost,
+        entity: Option<crate::EntityRef>,
+        state: &mut crate::EntityRenderState,
+    );
+}
+
+/// Registrations made by `register_render_state_modifiers`.
+pub trait RenderStateModifiers {
+    /// Add a modifier for an entity type or player model, in registration order.
+    /// `minecraft:player` must be registered using a player model target instead.
+    fn register(
+        &mut self,
+        target: crate::LayerTarget,
+        modifier: std::sync::Arc<dyn EntityRenderStateModifier>,
+    ) -> Result<(), String>;
+}
+
+// no wire: registration holds native callbacks, never serialized.
+/// Collects modifiers during client startup.
+#[derive(Default)]
+pub struct RenderStateModifierRegistry {
+    modifiers: Vec<(
+        crate::LayerTarget,
+        std::sync::Arc<dyn EntityRenderStateModifier>,
+    )>,
+}
+impl RenderStateModifiers for RenderStateModifierRegistry {
+    fn register(
+        &mut self,
+        target: crate::LayerTarget,
+        modifier: std::sync::Arc<dyn EntityRenderStateModifier>,
+    ) -> Result<(), String> {
+        if matches!(&target, crate::LayerTarget::Entity(id) if id == "minecraft:player") {
+            return Err("register player modifiers by player model".into());
+        }
+        self.modifiers.push((target, modifier));
+        Ok(())
+    }
+}
+impl RenderStateModifierRegistry {
+    /// Return the registrations in their original order.
+    pub fn into_modifiers(
+        self,
+    ) -> Vec<(
+        crate::LayerTarget,
+        std::sync::Arc<dyn EntityRenderStateModifier>,
+    )> {
+        self.modifiers
+    }
+}
