@@ -19,12 +19,14 @@ use std::{
 struct Raised {
     height: f32,
     drew: AtomicBool,
+    modifier_seen: AtomicBool,
 }
 impl Raised {
     fn new(height: f32) -> Arc<Self> {
         Arc::new(Self {
             height,
             drew: AtomicBool::new(false),
+            modifier_seen: AtomicBool::new(false),
         })
     }
     fn drew(&self) -> bool {
@@ -34,9 +36,13 @@ impl Raised {
 impl EntityRenderer for Raised {
     fn submit(
         &self,
-        _: &EntityRenderState,
+        entity: &EntityRenderState,
         draw: &mut dyn BlockEntityDrawContext,
     ) -> Result<(), String> {
+        self.modifier_seen.store(
+            entity.render_data(&mod_api::RenderDataKey::<i32>::new("ruby:power")) == Some(&42),
+            Ordering::Relaxed,
+        );
         let drew = raised_quad(draw, self.height);
         self.drew.store(drew, Ordering::Relaxed);
         Ok(())
@@ -232,6 +238,25 @@ fn in_scene(test: &str, check: impl FnOnce(&mut Game<'_>, &Scene)) {
     let mods = vec![mod_api::ModEntry::new("ruby", Box::new(renderers))].into();
     mod_platform::testing::with_mods(mods, || {
         super::mods::register_entity_renderers(super::execution_role::ExecutionRole::Client);
+        if test == "thrown_renderer_sees_its_modifier_data" {
+            struct Modifier;
+            impl mod_api::EntityRenderStateModifier for Modifier {
+                fn modify(
+                    &self,
+                    _: &dyn mod_api::ClientHost,
+                    _: Option<mod_api::EntityRef>,
+                    state: &mut EntityRenderState,
+                ) {
+                    state
+                        .set_render_data(&mod_api::RenderDataKey::new("ruby:power"), 42_i32)
+                        .unwrap();
+                }
+            }
+            super::native_entity_layers::register_modifiers(vec![(
+                mod_api::LayerTarget::Entity("ruby:bolt".into()),
+                Arc::new(Modifier),
+            )]);
+        }
         super::native_entity_refs::tests::with_client_game(|game| {
             game.resolve_entity_renderers();
             check(game, &scene);
@@ -319,4 +344,14 @@ fn a_failed_renderer_draws_the_item_until_a_resource_reload_resolves_it_again() 
             assert!(spike.iter().all(|v| (400.0..=401.0).contains(&above(v))));
         },
     );
+}
+
+#[test]
+#[ignore = "daily"]
+fn thrown_renderer_sees_its_modifier_data() {
+    in_scene("thrown_renderer_sees_its_modifier_data", |game, scene| {
+        let vertices = thrown_frame(game, &["ruby:bolt"]);
+        assert_eq!(vertices.len(), 4);
+        assert!(scene.second.modifier_seen.load(Ordering::Relaxed));
+    });
 }

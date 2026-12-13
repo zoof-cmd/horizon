@@ -287,6 +287,28 @@ pub(super) fn register_modifiers(
 }
 
 impl Game<'_> {
+    /// Enrich an already extracted non-player state when its type has modifiers.
+    pub(in crate::game) fn modify_entity_render_state(
+        &self,
+        entity_type: &str,
+        state: &mut mod_api::EntityRenderState,
+    ) {
+        if !ANY_MODIFIERS.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(modifiers) = MODIFIERS
+            .get()
+            .and_then(|table| table.entities.get(entity_type))
+        else {
+            return;
+        };
+        let entity = self
+            .native_lifecycle
+            .epoch()
+            .map(|epoch| mod_api::EntityRef::new(epoch, state.id));
+        apply_modifiers(modifiers, self, entity, state);
+    }
+
     /// Extract and enrich a state only when the entity has registered modifiers.
     pub(in crate::game) fn modified_render_state(
         &self,
