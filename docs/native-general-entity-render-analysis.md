@@ -1,5 +1,7 @@
 # Declared general entities: rendering gap (#21564)
 
+Status: the local rendering route below is now implemented for single-player and LAN hosts. Remote general-entity tracking remains open; the analysis describes the original gap.
+
 `declare_general_entity` is not a declaration of a `MobType` or a thrown
 projectile. Its types live in `GeneralTypeCatalog`, and loaded instances live
 in `resident_entities.general.rows` (`game/entities/general.rs`). The mob
