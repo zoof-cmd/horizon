@@ -45,8 +45,9 @@ The pose stack starts at the entity's interpolated position, in blocks, and is n
 also has the partial tick, the game time and the entity's light. What `submit` draws replaces the
 type's own drawing; the glowing outline draws around it. Every entity of the type shares the
 one renderer, so keep per-entity values out of it: read them from the state. A renderer has no
-`Host`; one that needs the world reads it in a hook and keeps what it read. A frame is drawn afresh,
-so `draw.keep()` does nothing here.
+`Host`; a native mod can copy per-entity world inputs into the frame with a
+[render-state modifier](render-state-data.md) and read them during submission. A frame is drawn
+afresh, so `draw.keep()` does nothing here.
 
 ### A living entity's frame
 

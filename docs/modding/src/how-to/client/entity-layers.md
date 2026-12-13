@@ -38,8 +38,8 @@ The pose stack starts in the entity's frame: at its feet, turned with its body, 
 `entity.pitch` the head's; `parts` has a humanoid model's parts as vanilla posed them this frame, to
 attach to an arm or the head (None for a model that isn't humanoid). `draw` also has the partial tick,
 the game time and the entity's light. Every entity of a target shares the one layer, so keep
-per-entity values out of it. A layer has no `Host`; one that needs the world reads it in a hook and
-keeps what it read.
+per-entity values out of it. A layer has no `Host`; a native mod can copy per-entity world inputs
+into the frame with a [render-state modifier](render-state-data.md), then read them during submission.
 
 ## 2. Add it
 
