@@ -10,10 +10,10 @@ use std::{collections::BTreeMap, sync::Arc};
 
 /// One entity's frame, as `EntityRenderer.extractRenderState` fills an `EntityRenderState`:
 /// what a renderer reads to place and turn its model. Angles are in degrees, interpolated to the
-/// frame's partial tick. Plain numbers, so a frame allocates nothing, and one value for native and
+/// frame's partial tick. Empty data allocates nothing; the state is shared by native and
 /// wasm mods alike.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
 pub struct EntityRenderState {
     /// The entity's network id, as mod messages name it.
     pub id: u32,
@@ -27,6 +27,8 @@ pub struct EntityRenderState {
     pub pitch: f32,
     /// A living entity's own frame (`LivingEntityRenderState`); none for any other entity.
     pub living: Option<LivingRenderState>,
+    /// Mod-owned, per-draw values, empty when no modifier writes them.
+    pub render_data: crate::RenderStateData,
 }
 
 /// What a living entity's frame adds to [`EntityRenderState`], as
@@ -167,6 +169,7 @@ mod tests {
             yaw: 0.0,
             pitch: 0.0,
             living: None,
+            render_data: Default::default(),
         };
         let (mut bolt, mut dart) = (Light::default(), Light::default());
         renderers["mymod:bolt"].submit(&state, &mut bolt).unwrap();

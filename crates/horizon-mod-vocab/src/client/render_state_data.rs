@@ -212,3 +212,46 @@ mod wire_tests {
         assert!(RenderStateData::take(&mut Reader::new(&writer.into_bytes())).is_err());
     }
 }
+
+impl crate::EntityRenderState {
+    /// Attach a bounded value to this frame, returning an error if a limit is exceeded.
+    pub fn set_render_data<T: RenderValueType>(
+        &mut self,
+        key: &RenderDataKey<T>,
+        value: T,
+    ) -> Result<(), &'static str> {
+        self.render_data.insert(key, value)
+    }
+
+    /// Read the value for this key and type, if present.
+    pub fn render_data<T: RenderValueType>(&self, key: &RenderDataKey<T>) -> Option<&T> {
+        self.render_data.get(key)
+    }
+}
+
+#[cfg(test)]
+mod entity_state_tests {
+    use super::*;
+    #[test]
+    fn values_stay_with_their_entity_and_clone() {
+        let make = || {
+            crate::__private::built::EntityRenderState {
+                id: 1,
+                partial: 0.0,
+                age: 0.0,
+                yaw: 0.0,
+                pitch: 0.0,
+                living: None,
+                render_data: RenderStateData::default(),
+            }
+            .into()
+        };
+        let mut state: crate::EntityRenderState = make();
+        let other: crate::EntityRenderState = make();
+        let key = RenderDataKey::new("test:entity");
+        state.set_render_data(&key, 3_i32).unwrap();
+        assert_eq!(state.render_data(&key), Some(&3));
+        assert_eq!(state.clone().render_data(&key), Some(&3));
+        assert_eq!(other.render_data(&key), None);
+    }
+}

@@ -25,7 +25,14 @@ impl EntityRenderer for Marked {
         {
             draw.translate([l.scale * l.age_scale, l.walk_animation_pos, l.death_time]);
         }
-        draw.set_light(self.0 + entity.id);
+        draw.set_light(
+            self.0
+                + entity.id
+                + entity
+                    .render_data(&mod_api::RenderDataKey::<i32>::new("wire_test:value"))
+                    .copied()
+                    .unwrap_or(0) as u32,
+        );
         Ok(())
     }
 }
@@ -91,16 +98,20 @@ fn wire_loopback_entity_renderers_register_and_draw_alike_for_native_and_guest_m
                     ["wire_test:bolt", "wire_test:dart"],
                     "guest {guest}"
                 );
-                let entity: EntityRenderState = mod_api::__private::built::EntityRenderState {
+                let mut entity: EntityRenderState = mod_api::__private::built::EntityRenderState {
                     id: 7,
                     partial: 0.25,
                     age: 12.25,
                     yaw: 90.0,
                     pitch: -10.0,
                     living: None,
+                    render_data: Default::default(),
                 }
                 .into();
-                for (kind, light) in [("wire_test:bolt", 307), ("wire_test:dart", 207)] {
+                entity
+                    .set_render_data(&mod_api::RenderDataKey::new("wire_test:value"), 5_i32)
+                    .unwrap();
+                for (kind, light) in [("wire_test:bolt", 312), ("wire_test:dart", 212)] {
                     let mut draw = Draw::default();
                     assert_eq!(renderers[kind].submit(&entity, &mut draw), Ok(()));
                     assert_eq!(
@@ -137,6 +148,7 @@ fn wire_loopback_entity_renderers_register_and_draw_alike_for_native_and_guest_m
                     yaw: 90.0,
                     pitch: -10.0,
                     living: Some(living.into()),
+                    render_data: Default::default(),
                 }
                 .into();
                 let mut draw = Draw::default();

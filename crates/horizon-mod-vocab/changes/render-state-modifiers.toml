@@ -1,0 +1,3 @@
+ids = ["type:EntityRenderState", "method:EntityRenderState::set_render_data", "method:EntityRenderState::render_data"]
+why = "Entity render state can carry bounded, typed mod data over the native and wasm render boundary."
+migrate = "EntityRenderState is Clone rather than Copy; clone it when a second owned copy is needed."
