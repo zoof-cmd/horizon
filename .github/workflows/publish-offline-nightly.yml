@@ -1,0 +1,52 @@
+name: Publish verified offline-signed Nightly
+on:
+  push:
+    branches: [publish/nightly-83fb8bb]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: zoof-cmd/horizon
+      SHA: 83fb8bb8165b996689d031a7b962da7b6cabf180
+      TEST_TAG: test-test-modsdk-83fb8bb
+      UNSIGNED: unsigned-83fb8bb8165b996689d031a7b962da7b6cabf180
+      TAG: nightly-2026-12-13-83fb8bb
+      TITLE: "Nightly 2026-12-13 · 83fb8bb"
+    steps:
+      - name: Assemble, verify and publish
+        run: |
+          set -euo pipefail
+          mkdir d && cd d
+          gh release download "$TEST_TAG" -R "$GH_REPO" -p 'horizon-*' -p SHA256SUMS
+          sha256sum -c SHA256SUMS
+          mv SHA256SUMS test.sums
+          gh release download "$UNSIGNED" -R "$GH_REPO" -p 'signed-apk.part*'
+          cat signed-apk.part0 signed-apk.part1 > armorizon-release-arm64-v8a.apk
+          rm signed-apk.part*
+          echo 'dd66ac17f37a88ddf88913d10fa92ecee85fb52f5f31e34d5ad811319ecae741  armorizon-release-arm64-v8a.apk' | sha256sum -c
+          unzip -p armorizon-release-arm64-v8a.apk lib/arm64-v8a/libarmorizon.so > libarmorizon.so
+          echo 'ed3e05985c2c1bcda665354c8a86c47a25e7010c386b1726152eb4818ec17a37  libarmorizon.so' | sha256sum -c
+          sha256sum armorizon-release-arm64-v8a.apk libarmorizon.so > SHA256SUMS
+          cat test.sums >> SHA256SUMS
+          rm test.sums
+          cat SHA256SUMS
+          cat > notes.md <<'NOTES'
+          Horizon for Windows, Linux and Android (ARM64).
+
+          - Native mods: registry-bearing mods now build (218 catalog mods build in CI), and a stale horizon-mixins tool no longer stops the build. This nightly ships the SDK (`horizon-sdk-linux-x86_64.tar.gz`, `horizon-sdk-windows-x64.tar.gz`) and the matching source, so Zoof Launcher can build catalog native mods for it on Windows and Linux. Native mods do not run on Android yet.
+          - Mods screen says why a mod was not loaded.
+          - `/pregen` can be allowed in your own world without cheats (option, off by default).
+          - Upstream sync (December 10), chunk I/O retries, entity/hopper/villager performance work, Android memory and thermal handling.
+
+          Checksums are in SHA256SUMS.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$TAG" -R "$GH_REPO" --target "$SHA" --latest \
+            --title "$TITLE" --notes-file notes.md \
+            armorizon-release-arm64-v8a.apk libarmorizon.so horizon-*.tar.gz horizon-*.zip SHA256SUMS
+          gh release delete "$UNSIGNED" -R "$GH_REPO" --yes --cleanup-tag || true
+          gh release view "$TAG" -R "$GH_REPO" --json url,assets --jq '.url, (.assets[].name)'
