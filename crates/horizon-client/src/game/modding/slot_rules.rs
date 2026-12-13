@@ -80,4 +80,32 @@ impl SlotRules for Game<'_> {
             ),
         }
     }
+    fn mod_inventory_slot_rule(
+        &self,
+        slot: &str,
+        index: usize,
+        stack: &ItemStack,
+        player: Option<u128>,
+        may_place: &mut bool,
+        max_stack: &mut u32,
+    ) {
+        let Ok(stack) = stack.try_into_api() else { return };
+        self.native_mod_inventory_slot_rules(mod_api::__private::ModInventorySlotRulesCall {
+            slot, index: index as u32, stack: &stack, player, may_place, max_stack,
+        });
+    }
+
+    fn mod_inventory_slot_may_pickup(
+        &self,
+        slot: &str,
+        index: usize,
+        stack: &ItemStack,
+        player: Option<u128>,
+        may_pickup: &mut bool,
+    ) {
+        let Ok(stack) = stack.try_into_api() else { return };
+        self.native_mod_inventory_slot_may_pickup(mod_api::__private::ModInventorySlotMayPickupCall {
+            slot, index: index as u32, stack: &stack, player, may_pickup,
+        });
+    }
 }
