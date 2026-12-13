@@ -583,6 +583,7 @@ pub(super) fn register_client_presentations(role: ExecutionRole) {
     register_entity_spectator_shaders(role);
     register_render_pipelines(role);
     register_entity_renderers(role);
+    register_render_state_modifiers(role);
 }
 
 /// Resolve client dimension-transition registrations once, before the first level opens.
@@ -3374,4 +3375,14 @@ mod server_side_tests {
             assert_eq!(mod_api::__private::client_requirement("quiet"), None);
         });
     }
+}
+
+/// Collect native render-state modifiers once before the first resource load.
+fn register_render_state_modifiers(role: ExecutionRole) {
+    if !role.is_client() {
+        return;
+    }
+    let mut registry = mod_api::RenderStateModifierRegistry::default();
+    Game::native_register_render_state_modifiers(&RegistrationContext::new(), &mut registry);
+    super::native_entity_layers::register_modifiers(registry.into_modifiers());
 }

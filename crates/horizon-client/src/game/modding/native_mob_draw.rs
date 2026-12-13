@@ -289,15 +289,23 @@ impl Game<'_> {
         camera: DVec3,
         light: u32,
         out: &mut Vec<Vertex>,
+        state: Option<&EntityRenderState>,
     ) -> bool {
         let Some(resolved) = super::native_entity_renderers::living_renderer(mob) else {
             return false;
         };
-        let entity = entity_render_state(mob, mob.id, partial);
+        let fallback;
+        let entity = match state {
+            Some(state) => state,
+            None => {
+                fallback = entity_render_state(mob, mob.id, partial);
+                &fallback
+            }
+        };
         let feet = mob.previous.lerp(mob.position, f64::from(partial));
         let feet = DVec3::new(feet.x, feet.y, feet.z);
         let block = [feet.x, feet.y, feet.z].map(|c| c.floor() as i32);
-        self.mod_entity_renderer_geometry(&resolved, &entity, feet - camera, block, light, out)
+        self.mod_entity_renderer_geometry(&resolved, entity, feet - camera, block, light, out)
     }
     /// The layers mods added to `mob`'s type or player model (`register_entity_layers`), drawn
     /// after its vanilla model and layers: `layers`, looked up once for the mob by `mod_layers`,
@@ -315,11 +323,41 @@ impl Game<'_> {
         light: u32,
         out: &mut Vec<Vertex>,
     ) {
+        let local = who.as_ref().is_some_and(|who| who.local);
+        let id = render_id(mob.id, local, self.own_entity_id());
+        let state = self.modified_render_state(mob, id, partial, true);
+        self.mod_layer_geometry_with_state(
+            mob,
+            who,
+            parts,
+            layers,
+            partial,
+            camera,
+            light,
+            out,
+            state.as_ref(),
+        );
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn mod_layer_geometry_with_state(
+        &self,
+        mob: &Mob,
+        who: Option<PlayerRender<'_>>,
+        parts: Option<PosedParts>,
+        layers: Option<super::native_entity_layers::Layers>,
+        partial: f32,
+        camera: DVec3,
+        light: u32,
+        out: &mut Vec<Vertex>,
+        state: Option<&EntityRenderState>,
+    ) {
         if let Some(layers) = layers {
             let local = who.as_ref().is_some_and(|who| who.local);
             let id = render_id(mob.id, local, self.own_entity_id());
             let parts = parts.as_ref();
-            self.registered_layer_geometry(mob, id, &layers, parts, partial, camera, light, out);
+            self.registered_layer_geometry(
+                mob, id, &layers, parts, partial, camera, light, out, state,
+            );
         }
     }
     /// The mods' post hooks for `mob`, whose pre hooks weren't canceled: `render_living_post`,

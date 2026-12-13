@@ -220,8 +220,16 @@ impl Game<'_> {
         camera: DVec3,
         light: u32,
         out: &mut Vec<Vertex>,
+        state: Option<&mod_api::EntityRenderState>,
     ) {
-        let entity = entity_render_state(mob, id, partial);
+        let fallback;
+        let entity = match state {
+            Some(state) => state,
+            None => {
+                fallback = entity_render_state(mob, id, partial);
+                &fallback
+            }
+        };
         let feet = mob.previous.lerp(mob.position, f64::from(partial));
         let feet = DVec3::new(feet.x, feet.y, feet.z);
         let pose = mob_pose(
@@ -231,8 +239,173 @@ impl Game<'_> {
         let block = [feet.x, feet.y, feet.z].map(|c| c.floor() as i32);
         for layer in layers.iter() {
             self.guarded_entity_draw(&layer.failed, partial, block, pose, light, out, |draw| {
-                layer.inner.submit(&entity, parts, draw)
+                layer.inner.submit(entity, parts, draw)
             });
         }
+    }
+}
+
+/// Native render-state modifier registrations, collected once before resources load.
+static MODIFIERS: std::sync::OnceLock<ModifierTable> = std::sync::OnceLock::new();
+static ANY_MODIFIERS: AtomicBool = AtomicBool::new(false);
+
+type Modifiers = Arc<[Resolved<dyn mod_api::EntityRenderStateModifier>]>;
+#[derive(Default)]
+struct ModifierTable {
+    entities: HashMap<String, Modifiers>,
+    wide: Option<Modifiers>,
+    slim: Option<Modifiers>,
+}
+
+/// Keep the startup registrations in per-target slots.
+pub(super) fn register_modifiers(
+    registrations: Vec<(LayerTarget, Arc<dyn mod_api::EntityRenderStateModifier>)>,
+) {
+    let mut entities: HashMap<String, Vec<_>> = HashMap::new();
+    let mut wide = Vec::new();
+    let mut slim = Vec::new();
+    for (target, modifier) in registrations {
+        let modifier = Resolved::new(modifier);
+        match target {
+            LayerTarget::Entity(id) => entities.entry(id).or_default().push(modifier),
+            LayerTarget::Player(PlayerModel::Wide) => wide.push(modifier),
+            LayerTarget::Player(PlayerModel::Slim) => slim.push(modifier),
+        }
+    }
+    let table = ModifierTable {
+        entities: entities
+            .into_iter()
+            .map(|(id, entries)| (id, entries.into()))
+            .collect(),
+        wide: (!wide.is_empty()).then(|| wide.into()),
+        slim: (!slim.is_empty()).then(|| slim.into()),
+    };
+    let any = !table.entities.is_empty() || table.wide.is_some() || table.slim.is_some();
+    if MODIFIERS.set(table).is_ok() {
+        ANY_MODIFIERS.store(any, Ordering::Release);
+    }
+}
+
+impl Game<'_> {
+    /// Extract and enrich a state only when the entity has registered modifiers.
+    pub(in crate::game) fn modified_render_state(
+        &self,
+        mob: &Mob,
+        id: u32,
+        partial: f32,
+        live: bool,
+    ) -> Option<mod_api::EntityRenderState> {
+        if !ANY_MODIFIERS.load(Ordering::Acquire) {
+            return None;
+        }
+        let table = MODIFIERS.get()?;
+        let modifiers = if &*mob.kind.id == PLAYER {
+            if mob.slim {
+                table.slim.as_ref()
+            } else {
+                table.wide.as_ref()
+            }
+        } else {
+            table.entities.get(&*mob.kind.id)
+        }?;
+        let mut state = entity_render_state(mob, id, partial);
+        let entity = live
+            .then(|| {
+                self.native_lifecycle
+                    .epoch()
+                    .map(|epoch| mod_api::EntityRef::new(epoch, id))
+            })
+            .flatten();
+        apply_modifiers(modifiers, self, entity, &mut state);
+        Some(state)
+    }
+}
+
+fn apply_modifiers(
+    modifiers: &[Resolved<dyn mod_api::EntityRenderStateModifier>],
+    host: &dyn mod_api::ClientHost,
+    entity: Option<mod_api::EntityRef>,
+    state: &mut mod_api::EntityRenderState,
+) {
+    for modifier in modifiers.iter() {
+        if modifier.failed.load(Ordering::Relaxed) {
+            continue;
+        }
+        let before = state.clone();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            modifier.inner.modify(host, entity, state)
+        }))
+        .is_err()
+        {
+            *state = before;
+            modifier.failed.store(true, Ordering::Relaxed);
+            log::warn!("Horizon: entity render-state modifier panicked and was disabled");
+        }
+    }
+}
+
+#[cfg(test)]
+mod modifier_tests {
+    use super::*;
+    use mod_api::{BlockEntityDrawContext, EntityRenderState, EntityRenderer, RenderDataKey};
+
+    struct Host;
+    impl mod_api::Host for Host {}
+    mod_api::impl_host_areas!(Host);
+    impl mod_api::ClientHost for Host {}
+    mod_api::impl_client_host_areas!(Host);
+
+    struct Modifier;
+    impl mod_api::EntityRenderStateModifier for Modifier {
+        fn modify(
+            &self,
+            _: &dyn mod_api::ClientHost,
+            _: Option<mod_api::EntityRef>,
+            state: &mut EntityRenderState,
+        ) {
+            state
+                .set_render_data(&RenderDataKey::new("test:value"), 42_i32)
+                .unwrap();
+        }
+    }
+    struct Renderer;
+    impl EntityRenderer for Renderer {
+        fn submit(
+            &self,
+            state: &EntityRenderState,
+            draw: &mut dyn BlockEntityDrawContext,
+        ) -> Result<(), String> {
+            draw.set_light(
+                *state
+                    .render_data(&RenderDataKey::<i32>::new("test:value"))
+                    .ok_or("missing value")? as u32,
+            );
+            Ok(())
+        }
+    }
+    #[derive(Default)]
+    struct Draw(u32);
+    impl BlockEntityDrawContext for Draw {
+        fn set_light(&mut self, light: u32) {
+            self.0 = light;
+        }
+    }
+    #[test]
+    fn modifier_value_is_visible_to_renderer() {
+        let mut state: EntityRenderState = mod_api::__private::built::EntityRenderState {
+            id: 1,
+            partial: 0.0,
+            age: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            living: None,
+            render_data: Default::default(),
+        }
+        .into();
+        let modifier: Arc<dyn mod_api::EntityRenderStateModifier> = Arc::new(Modifier);
+        apply_modifiers(&[Resolved::new(modifier)], &Host, None, &mut state);
+        let mut draw = Draw::default();
+        Renderer.submit(&state, &mut draw).unwrap();
+        assert_eq!(draw.0, 42);
     }
 }
