@@ -269,6 +269,7 @@ pub(super) fn compile(
                 .map_err(|e| e.to_string())?
                 .parse()
                 .map_err(|e| format!("Cargo.toml: {e}"))?;
+            super::registry_generate::normalize_workspace(&mut manifest, &local, &path)?;
             let mut named = super::registry_generate::rewrite_dependencies(
                 bundle,
                 &local,

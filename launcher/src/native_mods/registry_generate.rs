@@ -6,6 +6,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// A standalone mod may opt out of its enclosing workspace. Only the empty root
+/// marker can be discarded when the launcher supplies the workspace instead.
+pub(super) fn normalize_workspace(
+    manifest: &mut toml::Table,
+    relative: &Path,
+    path: &Path,
+) -> Result<(), String> {
+    if let Some(value) = manifest.get("workspace") {
+        if !relative.as_os_str().is_empty() || !value.as_table().is_some_and(|t| t.is_empty()) {
+            return Err(format!("{}: [workspace] is refused", path.display()));
+        }
+        manifest.remove("workspace");
+    }
+    Ok(())
+}
+
 /// Copies only inert manifests. Source files, build scripts and Cargo config never enter it.
 pub(super) fn stage(bundle: &Bundle, output: &Path) -> Result<(), String> {
     let mut todo = vec![PathBuf::new()];
@@ -25,7 +41,8 @@ pub(super) fn stage(bundle: &Bundle, output: &Path) -> Result<(), String> {
             .map_err(|e| e.to_string())?
             .parse()
             .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
-        for section in ["patch", "replace", "workspace"] {
+        normalize_workspace(&mut manifest, &relative, &manifest_path)?;
+        for section in ["patch", "replace"] {
             if manifest.contains_key(section) {
                 return Err(format!(
                     "{}: [{section}] is refused",
@@ -231,6 +248,26 @@ mod tests {
         fs::write(root.join("Cargo.toml"), "[package]\nname='fixture'\nversion='0.1.0'\n[dependencies]\nhorizon-mod-api={ path='.horizon/sdk/api/crates/horizon-mod-api' }\nitoa='1'\n").unwrap();
         super::super::bundle_in(root).unwrap().unwrap()
     }
+    #[test]
+    fn empty_root_workspace_is_only_a_standalone_marker() {
+        let input = tempfile::tempdir().unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let bundle = fixture(input.path());
+        let path = input.path().join("Cargo.toml");
+        let text = format!("{}\n[workspace]\n", fs::read_to_string(&path).unwrap());
+        fs::write(&path, &text).unwrap();
+        stage(&bundle, output.path()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        let mut copy = text.parse::<toml::Table>().unwrap();
+        assert!(normalize_workspace(&mut copy, Path::new("child"), &path).is_err());
+        normalize_workspace(&mut copy, Path::new(""), &path).unwrap();
+        assert!(!copy.contains_key("workspace"));
+        for extra in ["members=[]", "[workspace.dependencies]", "[patch]", "[replace]"] {
+            fs::write(&path, format!("{text}{extra}\n")).unwrap();
+            assert!(stage(&bundle, output.path()).is_err(), "{extra}");
+        }
+    }
+
     #[test]
     fn the_sdk_is_removed_only_in_its_path_form_and_sources_are_inert() {
         let input = tempfile::tempdir().unwrap();
