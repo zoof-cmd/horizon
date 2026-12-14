@@ -11,6 +11,8 @@ use super::{
     surface_format, timing,
 };
 // Mesh shader capability negotiation on request (spec #17243 step 1).
+#[path = "mesh_autotune.rs"]
+pub(super) mod mesh_autotune;
 #[path = "mesh_shader.rs"]
 pub(super) mod mesh_shader;
 use std::sync::Arc;
@@ -252,7 +254,8 @@ pub(super) async fn open_adapter(
                 | wgpu::Features::VERTEX_WRITABLE_STORAGE
                 | wgpu::Features::CLEAR_TEXTURE
                 | wgpu::Features::TEXTURE_ATOMIC
-                | wgpu::Features::FLOAT32_FILTERABLE));
+                | wgpu::Features::FLOAT32_FILTERABLE
+                | wgpu::Features::PIPELINE_CACHE));
     let driver = format!("{} {}", info.driver, info.driver_info);
     // The HUD atlas, packed on the loader thread, is held to this (`hud::atlas_limit`).
     crate::hud::set_gpu_texture_side(limits.max_texture_dimension_2d);

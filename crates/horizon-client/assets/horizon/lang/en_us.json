@@ -1334,5 +1334,17 @@
   "AMD FSR 3.1": "AMD FSR 3.1",
   "Technologies": "Technologies",
   "Resolution": "Resolution",
-  "Resolution, upscaling (TAA, FSR) and frame generation, with shader packs too.": "Resolution, upscaling (TAA, FSR) and frame generation, with shader packs too."
+  "Resolution, upscaling (TAA, FSR) and frame generation, with shader packs too.": "Resolution, upscaling (TAA, FSR) and frame generation, with shader packs too.",
+  "horizon.wasm.compile_default": "default for %s threads",
+  "horizon.wasm.compile_setting": "setting %s",
+  "horizon.wasm.compile_timeout": "%s: compilation exceeded %s seconds (%s). Increase %s to allow more compile time.",
+  "horizon.wasm.compile_setting_invalid": "Invalid %s=%s: expected positive finite seconds.",
+  "horizon.wasm.compile_setting_file": "Cannot read %s from %s: %s",
+  "horizon.wasm.compile_unavailable": "%s: cannot enforce the %s second compilation budget: %s. Restore a private writable .horizon-cache/wasm directory and a working compiler executable.",
+  "pack.copyFailure": "Some of the dropped packs couldn't be copied.",
+  "%s: %s": "%s: %s",
+  "%s → %s": "%s → %s",
+  "Measuring…": "Measuring…",
+  "%s FPS · %s low · %s ms · %s score": "%s FPS · %s low · %s ms · %s score",
+  "Settings: %s. Results: average FPS, 1%% low FPS, loading time, and relative score.": "Settings: %s. Results: average FPS, 1%% low FPS, loading time, and relative score."
 }

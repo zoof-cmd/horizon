@@ -417,6 +417,11 @@ impl Game<'_> {
                 (!hit.miss).then_some([hit.hit.location.x, hit.hit.location.y, hit.hit.location.z])
             },
         );
+        let mut detached = None;
+        self.native_camera_detached(&mut detached);
+        if let Some(detached) = detached {
+            view.detached = detached;
+        }
         self.view = view;
         Some((
             glam::DVec3::from_array(view.position),
@@ -800,10 +805,14 @@ impl Game<'_> {
             m.head_pitch = pitch;
         }
     }
-    /// `LevelExtractor`'s skip of the camera entity: the player's own body
-    /// is drawn unless the camera is in first person, or while it sleeps.
+    /// `LevelExtractor`'s skip of the camera entity: the body shows for
+    /// detached views, sleepers and Horizon's free camera.
     pub(super) fn own_body_in_view(&self) -> bool {
-        !self.camera_type.is_first_person() || self.sleeping.is_some() || self.studio.flying()
+        body_visible_in_view(
+            self.view.detached,
+            self.sleeping.is_some(),
+            self.studio.flying(),
+        )
     }
     /// Whether the player's own model shows in the world view (its body or,
     /// while invisible, only its armour and held items).
@@ -1176,6 +1185,10 @@ impl Game<'_> {
             );
         }
     }
+}
+
+fn body_visible_in_view(view_detached: bool, sleeping: bool, studio_flying: bool) -> bool {
+    view_detached || sleeping || studio_flying
 }
 
 /// What a `WingsLayer` reads of its wearer's render state: a player's cape
@@ -1955,8 +1968,21 @@ mod preview_tests {
         assert_eq!(follow_cursor_point((-1.0e6, -1.0e6), size, centre), centre);
         assert_eq!(follow_cursor_point((900.0, 10.0), size, centre), centre);
         // Inside the window it is the cursor, edges included.
-        assert_eq!(follow_cursor_point((300.0, 200.0), size, centre), (300.0, 200.0));
-        assert_eq!(follow_cursor_point((0.0, 384.0), size, centre), (0.0, 384.0));
+        assert_eq!(
+            follow_cursor_point((300.0, 200.0), size, centre),
+            (300.0, 200.0)
+        );
+        assert_eq!(
+            follow_cursor_point((0.0, 384.0), size, centre),
+            (0.0, 384.0)
+        );
+    }
+    #[test]
+    fn a_detached_first_person_camera_shows_the_player_body() {
+        assert!(!body_visible_in_view(false, false, false));
+        assert!(body_visible_in_view(true, false, false));
+        assert!(body_visible_in_view(false, true, false));
+        assert!(body_visible_in_view(false, false, true));
     }
     #[test]
     fn a_spectators_own_model_stays_out_of_a_shader_packs_shadow_pass() {

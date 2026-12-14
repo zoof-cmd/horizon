@@ -17,6 +17,8 @@ use sp_fidelity::fsr3upscaler::{
     ffx_fsr3_upscaler_get_jitter_offset, ffx_fsr3_upscaler_get_jitter_phase_count,
 };
 
+use super::world_warp::{WarpedMotion, WorldWarp};
+
 /// The least a world is scaled to when memory runs out.
 const MIN_SCALE: f32 = 0.25;
 /// The TAA history format: 8 bits would band as frames accumulate.
@@ -111,6 +113,9 @@ struct TaaUniform {
     jitter: [f32; 4],
     /// The render size (xy) and the output size (zw).
     sizes: [f32; 4],
+    /// The camera motion when a world warp bends either frame (`WarpedMotion`), which
+    /// `reproject` cannot carry; zero otherwise.
+    motion: WarpedMotion,
 }
 
 /// TAA's GPU resources, absent when the device cannot compile the shader.
@@ -142,6 +147,8 @@ pub(super) struct UpscaleFrame<'a> {
     pub jitter_pixels: [f32; 2],
     /// This frame's unjittered clip space to the previous frame's.
     pub reproject: [[f32; 4]; 4],
+    /// The same through a world warp, when either frame is bent (`WarpedMotion::is_warped`).
+    pub warped_motion: WarpedMotion,
     /// The history is unusable: a cut, a resize, a frame without the upscaler.
     pub reset: bool,
     /// Frames jittered so far.
@@ -196,6 +203,7 @@ impl UpscalerBackend for TaaResources {
                 frame.output_size[0] as f32,
                 frame.output_size[1] as f32,
             ],
+            motion: frame.warped_motion,
         };
         uploads.buffer(encoder, &self.uniform, 0, bytemuck::bytes_of(&uniform));
         let mut timing = timing;
@@ -289,7 +297,7 @@ pub struct Post {
     /// Frames jittered so far (the Halton index), and which history the next resolve writes.
     taa_frame: u32,
     /// The last TAA frame's unjittered `view_proj` and camera, `None` once a frame ran without it.
-    taa_previous: Option<(DMat4, DVec3)>,
+    taa_previous: Option<(DMat4, DVec3, Option<WorldWarp>)>,
     taa_this_frame: TaaUniform,
     light_key: Option<LightKey>,
     /// The upscaler the Upscaler setting picks (`set_upscaler`).
@@ -311,7 +319,7 @@ pub struct Post {
     /// FSR while the pack draws smaller than the window.
     pack_fsr: bool,
     /// The pack's unjittered projection and camera last frame, for its motion vectors.
-    pack_previous: Option<(DMat4, DVec3)>,
+    pack_previous: Option<(DMat4, DVec3, Option<WorldWarp>)>,
     /// The window's size the pack's picture is rebuilt to.
     pack_output: [u32; 2],
     /// The pack's depth in the engine's convention, and what converts it.
@@ -337,11 +345,16 @@ impl LightKey {
     }
 }
 
+/// world_post.wgsl with the world warp's functions, which TAA reprojects through.
+fn shader() -> String {
+    super::world_warp::with_warp(include_str!("../world_post.wgsl"))
+}
+
 impl Post {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Horizon post"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../world_post.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(shader().into()),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Horizon post bindings"),
@@ -658,6 +671,7 @@ impl Post {
         output: [u32; 2],
         view_proj: Mat4,
         camera: DVec3,
+        warp: Option<WorldWarp>,
     ) -> Mat4 {
         self.taa_on = false;
         self.taa_previous = None;
@@ -672,14 +686,19 @@ impl Post {
         let (x, y) = ffx_fsr3_upscaler_get_jitter_offset(i, phases).unwrap_or((0.0, 0.0));
         let jitter = Vec2::new(x, -y) * 2.0 / Vec2::new(size[0] as f32, size[1] as f32);
         let current = view_proj.as_dmat4();
-        let (reproject, reset) = match self.pack_previous {
-            Some((previous, previous_camera)) => (
+        let warp = warp.filter(WorldWarp::is_valid);
+        let (reproject, motion, reset) = match self.pack_previous {
+            Some((previous, previous_camera, previous_warp)) => (
                 reprojection(previous, previous_camera, current, camera),
+                WarpedMotion::new(
+                    (previous, previous_camera, previous_warp),
+                    (current, camera, warp),
+                ),
                 0.0,
             ),
-            None => (DMat4::IDENTITY, 1.0),
+            None => (DMat4::IDENTITY, bytemuck::Zeroable::zeroed(), 1.0),
         };
-        self.pack_previous = Some((current, camera));
+        self.pack_previous = Some((current, camera, warp));
         self.taa_this_frame = TaaUniform {
             reproject: reproject.as_mat4().to_cols_array_2d(),
             jitter: [jitter.x, jitter.y, reset, 0.0],
@@ -689,6 +708,7 @@ impl Post {
                 output[0] as f32,
                 output[1] as f32,
             ],
+            motion,
         };
         Mat4::from_translation(jitter.extend(0.0))
     }
@@ -800,6 +820,7 @@ impl Post {
             uploads,
             encoder,
             self.taa_this_frame.reproject,
+            self.taa_this_frame.motion,
             render,
             self.motion.as_ref().unwrap_or(&self.no_motion),
             &path.motion,
@@ -960,6 +981,7 @@ impl Post {
             uploads,
             encoder,
             frame.reproject,
+            frame.warped_motion,
             frame.render_size,
             frame.motion,
             &path.motion,
@@ -1080,9 +1102,10 @@ impl Post {
 
     /// TAA's sub-pixel jitter this frame, as a clip-space matrix to multiply into the
     /// world's projection (identity while neither `on`, TAA, nor `pack` is); `view_proj` is the
-    /// unjittered projection, relative to `camera`. `pack`: a native pack resolves the world
-    /// itself and asks for the offset alone (`Capabilities::jitter`), at the world's size, with
-    /// no resolve or history of TAA's. Call it before `prepare`, once per frame.
+    /// unjittered projection, relative to `camera`, drawn bent by `warp`. `pack`: a native pack
+    /// resolves the world itself and asks for the offset alone (`Capabilities::jitter`), at the
+    /// world's size, with no resolve or history of TAA's. Call it before `prepare`, once per
+    /// frame.
     pub fn jitter(
         &mut self,
         window: [u32; 2],
@@ -1090,13 +1113,14 @@ impl Post {
         pack: bool,
         view_proj: Mat4,
         camera: DVec3,
+        warp: Option<WorldWarp>,
     ) -> Mat4 {
         // A pack's picture goes from its render size to the window (FSR 1's way too),
         // whatever of that is Resolution Scale's and what the Upscaling ratio's.
         if self.pack_fsr_wanted() && !pack {
             let (size, _) = self.sizes(window, true);
             if size != window && size[0] <= window[0] && size[1] <= window[1] {
-                return self.pack_jitter(size, window, view_proj, camera);
+                return self.pack_jitter(size, window, view_proj, camera, warp);
             }
         }
         self.pack_fsr = false;
@@ -1139,22 +1163,29 @@ impl Post {
                 reproject: Mat4::IDENTITY.to_cols_array_2d(),
                 jitter: [jitter.x, jitter.y, 1.0, 0.0],
                 sizes,
+                motion: bytemuck::Zeroable::zeroed(),
             };
             return Mat4::from_translation(jitter.extend(0.0));
         }
         let current = view_proj.as_dmat4();
-        let (reproject, reset) = match self.taa_previous {
-            Some((previous, previous_camera)) => (
+        let warp = warp.filter(WorldWarp::is_valid);
+        let (reproject, motion, reset) = match self.taa_previous {
+            Some((previous, previous_camera, previous_warp)) => (
                 reprojection(previous, previous_camera, current, camera),
+                WarpedMotion::new(
+                    (previous, previous_camera, previous_warp),
+                    (current, camera, warp),
+                ),
                 0.0,
             ),
-            None => (DMat4::IDENTITY, 1.0),
+            None => (DMat4::IDENTITY, bytemuck::Zeroable::zeroed(), 1.0),
         };
-        self.taa_previous = Some((current, camera));
+        self.taa_previous = Some((current, camera, warp));
         self.taa_this_frame = TaaUniform {
             reproject: reproject.as_mat4().to_cols_array_2d(),
             jitter: [jitter.x, jitter.y, reset, 0.0],
             sizes,
+            motion,
         };
         Mat4::from_translation(jitter.extend(0.0))
     }
@@ -1608,6 +1639,7 @@ impl Post {
             jitter_clip: [self.taa_this_frame.jitter[0], self.taa_this_frame.jitter[1]],
             jitter_pixels: self.jitter_pixels(),
             reproject: self.taa_this_frame.reproject,
+            warped_motion: self.taa_this_frame.motion,
             reset: self.taa_this_frame.jitter[2] > 0.5,
             index: self.taa_frame,
         };
@@ -1907,7 +1939,7 @@ mod tests {
         post.hold_upscale(true);
         assert_eq!(post.taa_render_size(window), scaled);
         assert_eq!(post.pack_render_size(window, false), scaled);
-        post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO);
+        post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
         let _ = post.prepare(&device, window, true, false);
         assert_eq!(post.size(), Some(scaled));
         let history = post.target.as_ref().and_then(|t| t.taa.as_ref());
@@ -1939,7 +1971,7 @@ mod tests {
         post.scale = 0.5;
         let resolve = |post: &mut Post, upscale| {
             post.upscale = upscale;
-            post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO);
+            post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
             let _ = post.prepare(&device, window, true, false);
             let mut encoder = device.create_command_encoder(&Default::default());
             let resolved = post.resolve_taa(&device, &queue, &mut encoder, None);
@@ -1979,7 +2011,7 @@ mod tests {
             post.forget_history();
             let mut seen = Vec::new();
             for _ in 0..8 {
-                let m = post.jitter(window, false, true, Mat4::IDENTITY, DVec3::ZERO);
+                let m = post.jitter(window, false, true, Mat4::IDENTITY, DVec3::ZERO, None);
                 let clip = post.jitter_clip();
                 assert_eq!(m, Mat4::from_translation(Vec2::from(clip).extend(0.0)));
                 // Within half a pixel of the scaled window's, the size the world draws at.
@@ -1998,7 +2030,7 @@ mod tests {
         }
         // Without the pack's ask the world stands still.
         assert_eq!(
-            post.jitter(window, false, false, Mat4::IDENTITY, DVec3::ZERO),
+            post.jitter(window, false, false, Mat4::IDENTITY, DVec3::ZERO, None),
             Mat4::IDENTITY
         );
         assert_eq!(post.jitter_clip(), [0.0; 2]);
@@ -2021,38 +2053,38 @@ mod tests {
         let key = [5.0, 4.0, 1.0, 0.0];
         for gain in [true, false, true] {
             post.baked_light(LightKey::engine(gain, key));
-            post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO);
+            post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO, None);
             assert_eq!(post.taa_this_frame.jitter[2], 1.0);
             post.baked_light(LightKey::engine(gain, key));
-            post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO);
+            post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO, None);
             assert_eq!(post.taa_this_frame.jitter[2], 0.0);
         }
         for field in 0..4 {
             let mut changed = key;
             changed[field] += 0.01;
             post.baked_light(LightKey::engine(true, changed));
-            post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO);
+            post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO, None);
             assert_eq!(post.taa_this_frame.jitter[2], 1.0);
         }
         post.baked_light(LightKey::engine(false, key));
-        post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO);
+        post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO, None);
         assert_eq!(post.taa_this_frame.jitter[2], 1.0);
         post.baked_light(LightKey::engine(false, [0.0; 4]));
-        post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO);
+        post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO, None);
         assert_eq!(post.taa_this_frame.jitter[2], 0.0);
         // A pack disables TAA even when the light settings stay the same. Its first
         // world frame after the pack is dropped must not reuse the pre-pack history.
-        post.jitter([32, 32], false, false, Mat4::IDENTITY, DVec3::ZERO);
-        post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO);
+        post.jitter([32, 32], false, false, Mat4::IDENTITY, DVec3::ZERO, None);
+        post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO, None);
         assert_eq!(post.taa_this_frame.jitter[2], 1.0);
-        post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO);
+        post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO, None);
         assert_eq!(post.taa_this_frame.jitter[2], 0.0);
         // A pack the renderer resolves keeps TAA on: its install, the display's values and
         // the return to no pack each drop the history, and its frames alone keep it.
         let display = super::super::output::DisplayValues::SDR;
         post.forget_history();
         post.baked_light(LightKey::engine(false, [0.0; 4]));
-        post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO);
+        post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO, None);
         assert_eq!(post.taa_this_frame.jitter[2], 1.0);
         for (key, reset) in [
             (LightKey::Pack(display), 1.0),
@@ -2067,7 +2099,7 @@ mod tests {
             (LightKey::engine(false, [0.0; 4]), 1.0),
         ] {
             post.baked_light(key);
-            post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO);
+            post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO, None);
             assert_eq!(post.taa_this_frame.jitter[2], reset, "{key:?}");
         }
         eprintln!(
@@ -2170,7 +2202,7 @@ mod tests {
         let screen = screen.create_view(&Default::default());
         let phases = ffx_fsr3_upscaler_get_jitter_phase_count(64, 128);
         for frame in 0..3 {
-            let jitter = post.jitter(window, true, false, projection, DVec3::ZERO);
+            let jitter = post.jitter(window, true, false, projection, DVec3::ZERO, None);
             let (x, y) = ffx_fsr3_upscaler_get_jitter_offset(
                 (post.taa_frame % phases as u32) as i32,
                 phases,
@@ -2268,7 +2300,7 @@ mod tests {
         );
         let projection = Mat4::perspective_rh(1.2, 16.0 / 9.0, 1024.0, 0.05);
         for frame in 0..3 {
-            let jitter = post.jitter(window, false, false, projection, DVec3::ZERO);
+            let jitter = post.jitter(window, false, false, projection, DVec3::ZERO, None);
             assert!(post.pack_fsr_running(), "frame {frame}");
             assert_ne!(jitter, Mat4::IDENTITY, "frame {frame}");
             assert_eq!(post.pack_jitter_clip(), post.jitter_clip());
@@ -2297,7 +2329,7 @@ mod tests {
         // A pack at the window's size keeps its own picture: no FSR, no jitter.
         post.upscale = 1.0;
         assert_eq!(
-            post.jitter(window, false, false, projection, DVec3::ZERO),
+            post.jitter(window, false, false, projection, DVec3::ZERO, None),
             Mat4::IDENTITY
         );
         assert!(!post.pack_fsr_running());

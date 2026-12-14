@@ -158,6 +158,7 @@ impl Run {
                 near: 0.05,
                 far: 512.0,
                 fov_y: 1.2,
+                world_warp: [[0.0; 4]; 2],
             },
             config: wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
@@ -194,7 +195,7 @@ impl Run {
             &self.motion,
         );
         queue.submit([encoder.finish()]);
-        self.camera.reproject = Some(Mat4::IDENTITY);
+        self.camera.reproject = Some((Mat4::IDENTITY, bytemuck::Zeroable::zeroed()));
         made
     }
 }

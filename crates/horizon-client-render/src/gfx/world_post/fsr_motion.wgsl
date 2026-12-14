@@ -8,6 +8,11 @@ struct Motion {
     jitter: vec4<f32>,
     // The render size in xy; zw only pads the shared uniform's output size.
     sizes: vec4<f32>,
+    unproject: mat4x4<f32>,
+    previous: mat4x4<f32>,
+    offset: vec4<f32>,
+    warp: array<vec4<f32>, 2>,
+    previous_warp: array<vec4<f32>, 2>,
 };
 
 // Depth uses the same unfilterable float binding as TAA for GLSL compatibility.
@@ -35,7 +40,12 @@ struct MotionOut {
     let uv = (vec2<f32>(p) + 0.5) / size;
     let ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let z = textureLoad(depth, p, 0).r;
-    let previous = motion.reproject * vec4(ndc, z, 1.0);
+    var previous = motion.reproject * vec4(ndc, z, 1.0);
+    if motion.warp[0].x != 0.0 || motion.previous_warp[0].x != 0.0 {
+        let q = motion.unproject * vec4(ndc, z, 1.0);
+        let flat = horizon_unwarp(q.xyz / q.w, motion.warp) + motion.offset.xyz;
+        previous = motion.previous * vec4(horizon_warp(flat, motion.previous_warp), 1.0);
+    }
     let prev_uv = vec2(0.5, -0.5) * previous.xy / previous.w + 0.5;
     var vector = (prev_uv - uv) * size;
     let object = textureLoad(object_motion, p, 0);

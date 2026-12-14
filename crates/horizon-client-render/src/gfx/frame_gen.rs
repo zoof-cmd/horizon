@@ -20,6 +20,8 @@ mod optical_flow;
 
 use super::external;
 use glam::{DMat4, DVec3, Mat4};
+
+use super::world_warp::{WarpedMotion, WorldWarp};
 use std::{
     sync::{
         Arc,
@@ -97,7 +99,7 @@ pub struct FrameGen {
     last: Option<Instant>,
     interval: Duration,
     /// The last frame's unjittered `view_proj` and camera.
-    previous: Option<(DMat4, DVec3)>,
+    previous: Option<(DMat4, DVec3, Option<WorldWarp>)>,
     /// The last frame's hand vertices and the bob and view they were drawn with.
     hand: Vec<crate::mesher::Vertex>,
     hand_view: Mat4,
@@ -321,11 +323,14 @@ pub struct Camera {
     pub depth: wgpu::TextureView,
     pub render_size: [u32; 2],
     pub jitter: [f32; 2],
-    /// This frame's unjittered clip space to the previous frame's, `None` without one.
-    pub reproject: Option<Mat4>,
+    /// This frame's unjittered clip space to the previous frame's, `None` without one, and the
+    /// same through a world warp when either frame is bent (`camera_motion`).
+    pub reproject: Option<(Mat4, WarpedMotion)>,
     pub near: f32,
     pub far: f32,
     pub fov_y: f32,
+    /// `WorldWarp::uniform` of the frame's warp, which moving things are drawn with.
+    pub world_warp: super::world_warp::WarpUniform,
 }
 
 impl FrameGen {
@@ -489,10 +494,14 @@ impl FrameGen {
         jittered: Mat4,
         current: Mat4,
         previous: Mat4,
+        world_warp: super::world_warp::WarpUniform,
+        warped: WarpedMotion,
         depth: &wgpu::TextureView,
     ) -> Option<wgpu::TextureView> {
         let motion = self.motion.as_mut()?;
-        motion.prepare(device, queue, size, jittered, current, previous);
+        motion.prepare(
+            device, queue, size, jittered, current, previous, world_warp, warped,
+        );
         Some(motion.draw(device, encoder, depth))
     }
 
@@ -509,10 +518,21 @@ impl FrameGen {
 
     /// This frame's unjittered clip space to the last frame's, from their `view_proj`s
     /// (relative to `camera`); `None` on the first frame.
-    pub fn camera_motion(&mut self, view_proj: Mat4, camera: DVec3) -> Option<Mat4> {
+    pub fn camera_motion(
+        &mut self,
+        view_proj: Mat4,
+        camera: DVec3,
+        warp: Option<WorldWarp>,
+    ) -> Option<(Mat4, WarpedMotion)> {
         let current = view_proj.as_dmat4();
-        let previous = self.previous.replace((current, camera));
-        previous.map(|(p, pc)| super::world_post::reprojection(p, pc, current, camera).as_mat4())
+        let warp = warp.filter(WorldWarp::is_valid);
+        let previous = self.previous.replace((current, camera, warp));
+        previous.map(|(p, pc, pw)| {
+            (
+                super::world_post::reprojection(p, pc, current, camera).as_mat4(),
+                WarpedMotion::new((p, pc, pw), (current, camera, warp)),
+            )
+        })
     }
 
     /// Frames to draw the real and the made frame into, from the present thread's
@@ -692,7 +712,9 @@ impl FrameGen {
             timer.begin(encoder);
         }
         let reset = gpu.reset || camera.reproject.is_none();
-        let reproject = camera.reproject.unwrap_or(Mat4::IDENTITY);
+        let (reproject, warped) = camera
+            .reproject
+            .unwrap_or((Mat4::IDENTITY, bytemuck::Zeroable::zeroed()));
         gpu.flow
             .dispatch(device, queue, encoder, &gpu.world, peak, reset);
         gpu.interpolation.dispatch(
@@ -706,6 +728,7 @@ impl FrameGen {
                 jitter: camera.jitter,
                 reproject,
                 object_motion,
+                motion: warped,
                 near: camera.near,
                 far: camera.far,
                 fov_y: camera.fov_y,

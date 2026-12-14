@@ -130,6 +130,13 @@ struct Taa {
     jitter: vec4<f32>,
     // The render size (xy) and the output size (zw).
     sizes: vec4<f32>,
+    // The camera motion through a world warp (gfx/world_warp.rs `WarpedMotion`), when either
+    // frame is bent: `reproject` is a flat world's.
+    unproject: mat4x4<f32>,
+    previous: mat4x4<f32>,
+    offset: vec4<f32>,
+    warp: array<vec4<f32>, 2>,
+    previous_warp: array<vec4<f32>, 2>,
 };
 @group(0) @binding(2) var history: texture_2d<f32>;
 // The world's depth as an unfilterable float texture: naga's GLSL backend
@@ -204,8 +211,15 @@ fn jitter_pixels() -> vec2<f32> {
     return vec4(colour, clamp(confidence, 0.1, 1.0));
 }
 
-// The history, sampled where the pixel was last frame: Catmull-Rom over 5
-// bilinear taps: sharper than one under motion.
+// Where last frame drew the point this frame draws at `ndc` and `depth` (`WarpedMotion::
+// reproject`): unbent from this frame, moved to the previous camera, bent as it drew it.
+fn taa_warped_reproject(ndc: vec2<f32>, depth: f32) -> vec4<f32> {
+    let q = taa.unproject * vec4(ndc, depth, 1.0);
+    let flat = horizon_unwarp(q.xyz / q.w, taa.warp) + taa.offset.xyz;
+    return taa.previous * vec4(horizon_warp(flat, taa.previous_warp), 1.0);
+}
+
+// Catmull-Rom over the history in 5 bilinear taps: sharper than one under motion.
 fn sample_history(uv: vec2<f32>) -> vec3<f32> {
     let size = vec2<f32>(textureDimensions(history));
     let pos = uv * size;
@@ -288,7 +302,10 @@ fn clip_box(c: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
         }
     }
     let ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let previous = taa.reproject * vec4(ndc, near, 1.0);
+    var previous = taa.reproject * vec4(ndc, near, 1.0);
+    if taa.warp[0].x != 0.0 || taa.previous_warp[0].x != 0.0 {
+        previous = taa_warped_reproject(ndc, near);
+    }
     var prev_uv = vec2(0.5, -0.5) * previous.xy / previous.w + 0.5;
     // What moves on its own carries its own motion: the pixel was last frame
     // where the object was, not where the camera left it.

@@ -34,7 +34,9 @@ impl MotionPass {
     pub fn new(device: &wgpu::Device, object_layout: &wgpu::BindGroupLayout) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Horizon FSR motion"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("fsr_motion.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                super::super::world_warp::with_warp(include_str!("fsr_motion.wgsl")).into(),
+            ),
         });
         let depth = wgpu::BindGroupLayoutEntry {
             binding: 3,
@@ -156,6 +158,7 @@ impl MotionPass {
         uploads: &mut super::super::upload::Uploads,
         encoder: &mut wgpu::CommandEncoder,
         reproject: [[f32; 4]; 4],
+        warped_motion: super::WarpedMotion,
         size: [u32; 2],
         object_motion: &wgpu::BindGroup,
         target: &MotionTexture,
@@ -171,6 +174,7 @@ impl MotionPass {
                 size[0] as f32,
                 size[1] as f32,
             ],
+            motion: warped_motion,
         };
         uploads.buffer(encoder, &self.uniform, 0, bytemuck::bytes_of(&uniform));
         let attachments = [Some(wgpu::RenderPassColorAttachment {
@@ -560,6 +564,7 @@ mod tests {
             &mut uploads,
             &mut encoder,
             reproject,
+            bytemuck::Zeroable::zeroed(),
             size,
             &object_group,
             &target,
