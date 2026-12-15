@@ -12,3 +12,5 @@ The merge from 83fb8bb is incomplete and has not been built or tested.
 - `crates/horizon-client/assets/horizon/lang/en_us.json` → retain both upstream and fork translation entries.
 - `crates/horizon-client-render/src/lod.rs` → retain upstream waiting-source queues with fork's shared secondary thread budget and matching tests.
 - `crates/horizon-client/src/game/modding/native_entity_refs.rs` → retain fork entity index and upstream TNT-grid fallback and ordering.
+- `crates/horizon-client-render/src/gfx/world_post.rs` → retain upstream warped reprojection and fork upscaling sizes and object motion, with distinct field names.
+- `crates/horizon-client-render/src/world_post.wgsl` → combine upstream warp reprojection and fork TAA upscaling/object motion; uniform layout follows Rust.
