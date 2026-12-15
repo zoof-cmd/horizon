@@ -146,11 +146,30 @@ pub fn activity_at(baby: bool, day_time: i64) -> Activity {
     }
 }
 pub fn sleeping(m: &Mob) -> bool {
-    matches!(m.species(), Species::Villager | Species::WanderingTrader) && m.extra.ints[1] != 0
+    if matches!(m.species(), Species::Villager | Species::WanderingTrader) {
+        m.extra.ints[1] != 0
+    } else {
+        m.extra.sleeping_pos.is_some()
+    }
 }
 /// `LivingEntity.startSleeping`: lie in the bed (`setPosToBed`), whose
 /// head becomes `occupied`.
 pub fn start_sleeping(m: &mut Mob, p: [i32; 3], w: &MobWorld, events: &mut Vec<MobEvent>) -> bool {
+    if !matches!(m.species(), Species::Villager | Species::WanderingTrader) {
+        m.extra.sleeping_pos = Some(p);
+        m.extra.sleeping_facing = bed_facing_code(w.prop(p[0], p[1], p[2], "facing"));
+        m.nav_stop();
+        m.velocity = horizon_core::geometry::Vec3::ZERO;
+        if w.block_name(p[0], p[1], p[2]).ends_with("_bed") {
+            events.push(MobEvent::BedOccupied { pos: p, occupied: true });
+        }
+        super::living::teleports::set_pos_with(
+            m,
+            crate::bed_geometry::pos_to_bed(p, 0.5625),
+            w.section_writer.clone(),
+        );
+        return true;
+    }
     if w.prop(p[0], p[1], p[2], "occupied") == Some("true") {
         return false;
     }
@@ -182,12 +201,13 @@ pub(super) fn refresh_sleeping_position(m: &mut Mob, w: &MobWorld) {
 /// sleeper stands at `AbstractBedBlock.findStandUpPosition` for its yaw,
 /// else 0.1 above the block over the bed.
 pub fn stop_sleeping(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
-    m.extra.ints[1] = 0;
-    let bed = m
-        .extra
-        .villager
-        .as_deref_mut()
-        .and_then(|e| e.sleeping_pos.take());
+    let bed = if matches!(m.species(), Species::Villager | Species::WanderingTrader) {
+        m.extra.ints[1] = 0;
+        m.extra.villager.as_deref_mut().and_then(|e| e.sleeping_pos.take())
+    } else {
+        m.extra.sleeping_facing = 0;
+        m.extra.sleeping_pos.take()
+    };
     let Some(p) = bed else { return };
     if !w.block_name(p[0], p[1], p[2]).ends_with("_bed") {
         return;
@@ -238,7 +258,11 @@ fn set_wake_pose(
 }
 /// `LivingEntity.getSleepingPos`: the bed head a sleeper lies in.
 pub fn sleeping_pos(m: &Mob) -> Option<[i32; 3]> {
-    ext(m).and_then(|e| e.sleeping_pos).filter(|_| sleeping(m))
+    if matches!(m.species(), Species::Villager | Species::WanderingTrader) {
+        ext(m).and_then(|e| e.sleeping_pos).filter(|_| sleeping(m))
+    } else {
+        m.extra.sleeping_pos
+    }
 }
 /// `LivingEntityRenderer.sleepDirectionToRotation` and the bed's direction
 /// (the body is shifted back from the pillow by the standing eye height).
@@ -1636,6 +1660,25 @@ mod tests {
         assert_eq!(m.yaw, 89.99999);
         assert_eq!(m.head_pitch, 0.0);
         assert_eq!(m.position, stand);
+    }
+    #[test]
+    fn non_villager_sleep_state_does_not_use_species_specific_ints() {
+        let ran = crate::mobs::world::with_test_world(&[], |w, types| {
+            let mut m = Mob::new(
+                1,
+                std::sync::Arc::new(types.types["minecraft:cow"].clone()),
+                horizon_core::geometry::Vec3::ZERO,
+                0.0,
+            );
+            m.extra.ints[1] = 42;
+            assert!(start_sleeping(&mut m, [3, 64, 5], w, &mut Vec::new()));
+            assert_eq!(sleeping_pos(&m), Some([3, 64, 5]));
+            assert_eq!(m.extra.ints[1], 42);
+            stop_sleeping(&mut m, w, &mut Vec::new());
+            assert_eq!(sleeping_pos(&m), None);
+            assert_eq!(m.extra.ints[1], 42);
+        });
+        assert!(ran, "vanilla data is missing");
     }
     /// A sleeper's box is 0.2 high, but `LivingEntityRenderer` moves it
     /// toward the foot of the bed by its standing eye height, so its head

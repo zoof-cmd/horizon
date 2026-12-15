@@ -1136,6 +1136,10 @@ pub const WOLF_ARMOR_DURABILITY: i32 = 64;
 #[derive(Clone, Debug, Default)]
 pub struct Extra {
     pub client_side: bool, // `Level.isClientSide`: a client copy, which `Entity.hurt` leaves alone.
+    /// LivingEntity's sleeping position for mobs without villager brain state.
+    pub sleeping_pos: Option<[i32; 3]>,
+    /// Client-side bed direction for a sleeping mob, in villager::bed_facing_code form.
+    pub sleeping_facing: i32,
     /// Saved fish/axolotl bucket flag; tadpoles save a constant true value.
     pub from_bucket: bool,
     /// Tags a mod gave the mob before it joined a level (`finalize_spawn`'s
