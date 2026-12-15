@@ -165,6 +165,7 @@ impl MotionPass {
         let uniform = TaaUniform {
             reproject,
             jitter: [0.0; 4],
+            motion: bytemuck::Zeroable::zeroed(),
             sizes: [
                 size[0] as f32,
                 size[1] as f32,
