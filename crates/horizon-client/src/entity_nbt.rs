@@ -754,6 +754,16 @@ pub fn mob_to_nbt(
     let Tag::Compound(map) = &mut tag else {
         unreachable!()
     };
+    for (key, value) in ["SleepingX", "SleepingY", "SleepingZ"]
+        .into_iter()
+        .zip(crate::mobs::villager::sleeping_pos(m).unwrap_or([0; 3]))
+    {
+        if crate::mobs::villager::sleeping_pos(m).is_some() {
+            map.insert(key.into(), Tag::Int(value));
+        } else {
+            map.remove(&key.into());
+        }
+    }
     if let Some((pos, radius)) = m.ai.home.filter(|(_, radius)| *radius != -1) {
         map.insert("home_radius".into(), Tag::Int(radius));
         map.insert("home_pos".into(), Tag::IntArray(pos.to_vec()));
@@ -2444,6 +2454,22 @@ fn mob_from_nbt_at(
         crate::mobs::Species::Villager | crate::mobs::Species::WanderingTrader
     ) {
         read_villager(&mut m, tag);
+        if crate::mobs::villager::sleeping_pos(&m).is_none()
+            && let (Some(x), Some(y), Some(z)) = (
+                number(tag.get("SleepingX")).and_then(|n| i32::try_from(n).ok()),
+                number(tag.get("SleepingY")).and_then(|n| i32::try_from(n).ok()),
+                number(tag.get("SleepingZ")).and_then(|n| i32::try_from(n).ok()),
+            )
+        {
+            crate::mobs::villager::ext_mut(&mut m).sleeping_pos = Some([x, y, z]);
+            m.extra.ints[1] = 4;
+        }
+    } else if let (Some(x), Some(y), Some(z)) = (
+        number(tag.get("SleepingX")).and_then(|n| i32::try_from(n).ok()),
+        number(tag.get("SleepingY")).and_then(|n| i32::try_from(n).ok()),
+        number(tag.get("SleepingZ")).and_then(|n| i32::try_from(n).ok()),
+    ) {
+        m.extra.sleeping_pos = Some([x, y, z]);
     }
     if m.species() == crate::mobs::Species::ZombieVillager {
         read_villager(&mut m, tag);

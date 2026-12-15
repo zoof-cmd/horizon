@@ -277,7 +277,12 @@ pub fn bed_facing_code(facing: Option<&str>) -> i32 {
 }
 /// `LivingEntity.getBedOrientation`: the way the bed it sleeps in faces, as `sleep_pose` keeps it.
 pub fn bed_orientation(m: &Mob) -> Option<mod_api::Direction> {
-    Some(match m.extra.ints[1] {
+    let code = if m.extra.sleeping_pos.is_some() {
+        m.extra.sleeping_facing
+    } else {
+        m.extra.ints[1]
+    };
+    Some(match code {
         1 => mod_api::Direction::North,
         2 => mod_api::Direction::South,
         3 => mod_api::Direction::West,
@@ -286,7 +291,12 @@ pub fn bed_orientation(m: &Mob) -> Option<mod_api::Direction> {
     })
 }
 pub fn sleep_pose(m: &Mob) -> Option<(f32, [f32; 2])> {
-    Some(match m.extra.ints[1] {
+    let code = if m.extra.sleeping_pos.is_some() {
+        m.extra.sleeping_facing
+    } else {
+        m.extra.ints[1]
+    };
+    Some(match code {
         1 => (270.0, [0.0, -1.0]),
         2 => (90.0, [0.0, 1.0]),
         3 => (0.0, [-1.0, 0.0]),

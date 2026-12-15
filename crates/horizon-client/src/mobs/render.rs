@@ -1260,7 +1260,7 @@ pub fn base_transform_at(m: &Mob, alpha: f32, origin: glam::Mat4) -> glam::Mat4 
         body += (f64::from(ticks * 3.25).cos() * std::f64::consts::PI * 0.4) as f32;
     }
     // A sleeping villager, or another player lying in their bed.
-    let sleep = (m.species() == Species::Villager || avatar(m))
+    let sleep = (super::villager::sleeping(m) || avatar(m))
         .then(|| super::villager::sleep_pose(m))
         .flatten()
         // setupRotations with no bed orientation: a sleeping mannequin lies

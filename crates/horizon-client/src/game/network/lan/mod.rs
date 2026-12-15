@@ -404,10 +404,12 @@ pub(super) fn mob_meta_sync(
     if pose != 0 {
         meta.push((6, serializer::POSE, Value::Id(i32::from(pose))));
     }
+    defaults.push((6, serializer::POSE, Value::Id(0)));
     // LivingEntity.DATA_SLEEPING_POS_ID: the bed a sleeping villager lies in.
     if let Some(bed) = horizon_client::mobs::villager::sleeping_pos(m) {
         meta.push((14, serializer::OPTIONAL_BLOCK_POS, Value::OptPos(Some(bed))));
     }
+    defaults.push((14, serializer::OPTIONAL_BLOCK_POS, Value::OptPos(None)));
     if let Some(name) = &m.custom_name {
         meta.push((
             2,

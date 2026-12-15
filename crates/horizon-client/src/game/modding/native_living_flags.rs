@@ -168,18 +168,16 @@ impl Game<'_> {
                 let Some(m) = self.mobs.iter().find(|m| m.id == id && !m.removed) else {
                     return false;
                 };
-                if !matches!(
+                // The internal brain helper assumes its target is a bed. Validate
+                // the public target and its sleep shape before any mutation.
+                let at = self.sleeping_position(pos);
+                if matches!(
                     m.species(),
                     horizon_client::mobs::Species::Villager
                         | horizon_client::mobs::Species::WanderingTrader
-                ) {
+                ) && at.is_none() {
                     return false;
                 }
-                // The internal brain helper assumes its target is a bed. Validate
-                // the public target and its sleep shape before any mutation.
-                let Some(at) = self.sleeping_position(pos) else {
-                    return false;
-                };
                 let mut mobs = self.mobs.lift();
                 #[cfg(test)]
                 super::entity::taken_pass_tests::after_take(self);
@@ -187,7 +185,7 @@ impl Game<'_> {
                 let mut events = Vec::new();
                 let slept = mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
                     let slept = villager::start_sleeping(m, pos, &w, &mut events);
-                    if slept {
+                    if slept && let Some(at) = at {
                         m.position = at;
                     }
                     slept
@@ -512,8 +510,26 @@ pub(in crate::game) mod tests {
             assert!(!villager::sleeping(&game.mobs[0]));
             assert_eq!(game.living_is_sleeping(mob), Some(false));
             assert_eq!(game.living_sleeping_pos(mob), None);
-            assert!(!game.living_start_sleeping(mob, [5, 64, 5]));
-            assert!(!game.living_stop_sleeping(mob));
+            assert!(game.living_start_sleeping(mob, [5, 64, 5]));
+            assert_eq!(game.living_sleeping_pos(mob), Some([5, 64, 5]));
+            let sleeping_tag = horizon_client::entity_nbt::mob_to_nbt(
+                &game.mobs[0],
+                [1, 2, 3, 4],
+                None,
+                Some(game.pack.assets.registry),
+                |_| None,
+            );
+            let sleeper = horizon_client::entity_nbt::mob_from_nbt(
+                &sleeping_tag,
+                game.res.mob_types(),
+                7,
+                Some(game.pack.assets.registry),
+            )
+            .unwrap();
+            assert_eq!(villager::sleeping_pos(&sleeper), Some([5, 64, 5]));
+            assert_eq!(horizon_client::mobs::sync::pose_id(&sleeper), horizon_client::mobs::sync::SLEEPING);
+            assert!(game.living_stop_sleeping(mob));
+            assert_eq!(game.living_sleeping_pos(mob), None);
             // NoAI, PersistenceRequired and Age are the save's own tags.
             let tag = horizon_client::entity_nbt::mob_to_nbt(
                 &game.mobs[0],

@@ -524,7 +524,7 @@ impl Game<'_> {
         // LivingEntity.onSyncedDataUpdated(SLEEPING_POS_ID): a villager lies
         // in its bed the way the bed faces, or gets up.
         let bed = values.iter().find_map(|v| match v {
-            (14, _, Value::OptPos(bed)) => Some(bed.map_or(0, |b| self.bed_facing(b))),
+            (14, _, Value::OptPos(bed)) => Some((*bed, bed.map_or(0, |b| self.bed_facing(b)))),
             _ => None,
         });
         let professions = r.professions.clone();
@@ -532,10 +532,13 @@ impl Game<'_> {
             let stare_sound =
                 super::villager_client::receive(m, values, &r.builtin, r.entity_id, &professions);
             apply_registry_data(m, values, &r.registries, self.world.game_time);
-            if let Some(code) = bed
-                && m.species() == Species::Villager
-            {
-                m.extra.ints[1] = code;
+            if let Some((pos, code)) = bed {
+                if matches!(m.species(), Species::Villager | Species::WanderingTrader) {
+                    m.extra.ints[1] = code;
+                } else {
+                    m.extra.sleeping_pos = pos;
+                    m.extra.sleeping_facing = code;
+                }
             }
             if let Some(at) = stare_sound {
                 self.audio
