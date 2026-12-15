@@ -35,7 +35,7 @@ jobs:
     timeout-minutes: 180
     # Test branches have no signing secrets. The job would fail there and GitHub would cancel the
     # SDK jobs those branches exist to try out, so it is skipped and `create release` stays skipped.
-    if: ${{ !startsWith(github.ref, 'refs/heads/test/') }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/test/') && github.ref != 'refs/heads/release/full-7ec3f5b' }}
     permissions:
       contents: read
     steps:
