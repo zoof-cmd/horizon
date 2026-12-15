@@ -8,8 +8,9 @@ use crate::{
     gfx::EffectiveOutput,
     graphics::{
         EntityCullingMode, FarDetail, FrameGeneration, GpuCullingMode, GraphicsApi, HdrLook,
-        HdrMode, HdrSetup as Setup, LeafCullingMode, Overlay, Pacing, ParallelTickMode,
-        ParticleCullingMode, PresentMode, Preset, RayTracingMode, Upscaling,
+        HdrMode, HdrSetup as Setup, LeafCullingMode, MAX_RESOLUTION_SCALE, MIN_RESOLUTION_SCALE,
+        Overlay, Pacing, ParallelTickMode, ParticleCullingMode, PresentMode, Preset,
+        RayTracingMode, TemporalUpscaler, Upscaling,
     },
     graphics_style::Cost,
     lang,
@@ -57,6 +58,8 @@ fn os_limit() -> Option<&'static str> {
 pub enum Page {
     General,
     Quality,
+    /// Resolution, upscaling and frame generation, with or without a shader pack.
+    Technologies,
     Performance,
     /// Shader packs, either kind (`shader_pack_list`), and what they cost.
     Shaders,
@@ -66,9 +69,10 @@ pub enum Page {
     Benchmark,
 }
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 8] = [
         Page::General,
         Page::Quality,
+        Page::Technologies,
         Page::Performance,
         Page::Shaders,
         Page::Advanced,
@@ -79,6 +83,7 @@ impl Page {
         match self {
             Page::General => "General",
             Page::Quality => "Quality",
+            Page::Technologies => "Technologies",
             Page::Performance => "Performance",
             Page::Shaders => "Shaders",
             Page::Advanced => "Advanced",
@@ -90,7 +95,10 @@ impl Page {
     pub fn about(self) -> &'static str {
         match self {
             Page::General => "How far you see, the window and the HUD.",
-            Page::Quality => "The sky and weather, lighting, textures and the image.",
+            Page::Quality => "The sky and weather, lighting, textures and screenshots.",
+            Page::Technologies => {
+                "Resolution, upscaling (TAA, FSR) and frame generation, with shader packs too."
+            }
             Page::Performance => "Chunk loading, culling and power use.",
             Page::Shaders => "Shader packs, Horizon's and shaders/ folder ones, and their options.",
             Page::Advanced => "How frames reach the screen, and the performance overlay.",
@@ -137,6 +145,8 @@ pub enum H {
     TargetFps,
     Antialiasing,
     Upscaling,
+    /// Which temporal upscaler rebuilds the world: TAA or AMD FSR 3.1 (`Graphics::upscaler`).
+    Upscaler,
     UpscalingSharpness,
     ScreenshotQuality,
     FrameGeneration,
@@ -150,13 +160,21 @@ pub enum H {
     HdrColorBoost,
     HdrLook,
     BatteryMode,
+    ThermalFps,
     ShadowCache,
+    /// OptiFine's Shadow Quality: the pack's shadow map side times 0.25 to 2.
+    ShadowQuality,
+    /// Iris's Max Shadow Distance: how far terrain is drawn into the shadow map, in chunks.
+    MaxShadowDistance,
     /// Hardware ray tracing for packs that declare it (`Graphics::ray_tracing`): Auto, On or Off.
     RayTracing,
     /// Opens the shader pack list (`options_ui::Page::ShaderPacks`).
     ShaderPacks,
     GraphicsApi,
     TranslucentBatching,
+    ShowCoordinates,
+    ShowPaperDoll,
+    BedrockChat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,6 +306,21 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             None,
                             "How much speed, sprinting and status effects change the field of view.",
                         ),
+                        h(
+                            H::ShowCoordinates,
+                            None,
+                            "Show your current position in the top-left corner.",
+                        ),
+                        h(
+                            H::ShowPaperDoll,
+                            None,
+                            "Shows your character in the top-left corner while moving or using items.",
+                        ),
+                        h(
+                            H::BedrockChat,
+                            None,
+                            "Uses the Bedrock-style chat screen and moves chat up. Off keeps vanilla chat.",
+                        ),
                     ],
                 ),
             ],
@@ -396,6 +429,19 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                 ),
                 (
                     "Image",
+                    vec![h(
+                        H::ScreenshotQuality,
+                        None,
+                        "F2 screenshots at this many times the game's resolution. Higher takes longer.",
+                    )],
+                ),
+            ],
+        ),
+        (
+            Page::Technologies,
+            vec![
+                (
+                    "Resolution",
                     vec![
                         h(
                             H::ResolutionScale,
@@ -412,6 +458,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Low,
                             "The frame rate Dynamic Resolution keeps.",
                         ),
+                    ],
+                ),
+                (
+                    "Upscaling",
+                    vec![
                         h(
                             H::Antialiasing,
                             Medium,
@@ -420,24 +471,27 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::Upscaling,
                             High,
-                            "Renders the world smaller and rebuilds it with TAA. Faster, softer.",
+                            "Renders smaller and rebuilds it: TAA or FSR, packs too. Faster, softer.",
+                        ),
+                        h(
+                            H::Upscaler,
+                            Medium,
+                            "TAA or AMD FSR 3.1 rebuilds the world, packs too. FSR: sharper, more GPU.",
                         ),
                         h(
                             H::UpscalingSharpness,
                             Low,
                             "Sharpens the upscaled picture. Higher: crisper edges, more shimmer.",
                         ),
-                        h(
-                            H::ScreenshotQuality,
-                            None,
-                            "F2 screenshots at this many times the game's resolution. Higher takes longer.",
-                        ),
-                        h(
-                            H::FrameGeneration,
-                            Medium,
-                            "Shows a made-up frame between each two real ones: smoother, a little more lag.",
-                        ),
                     ],
+                ),
+                (
+                    "Frame Generation",
+                    vec![h(
+                        H::FrameGeneration,
+                        Medium,
+                        "Shows a made-up frame between each two real ones: smoother, a little more lag.",
+                    )],
                 ),
             ],
         ),
@@ -556,11 +610,18 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                 ),
                 (
                     "Power",
-                    vec![h(
-                        H::BatteryMode,
-                        None,
-                        "60 FPS cap (30 in menus or unfocused), half the workers: less power.",
-                    )],
+                    vec![
+                        h(
+                            H::BatteryMode,
+                            None,
+                            "60 FPS cap (30 in menus or unfocused), half the workers: less power.",
+                        ),
+                        h(
+                            H::ThermalFps,
+                            None,
+                            "On Android, limits FPS to 30 when the device is severely hot.",
+                        ),
+                    ],
                 ),
             ],
         ),
@@ -578,6 +639,16 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         H::ShadowCache,
                         Saves,
                         "Reuses the pack shadow map when sun, view and world match. Off by default.",
+                    ),
+                    h(
+                        H::ShadowQuality,
+                        Saves,
+                        "Shadow map size vs the pack's. Lower: faster, softer shadows. 1x by default.",
+                    ),
+                    h(
+                        H::MaxShadowDistance,
+                        Saves,
+                        "How far terrain casts pack shadows, in chunks. Lower: faster. 32 by default.",
                     ),
                     h(
                         H::RayTracing,
@@ -841,6 +912,9 @@ fn labelled_percent(caption: &str, percent: u32) -> Text {
 
 /// Peak Brightness's slider: Auto, then each step of the peak's scale.
 const PEAK_POSITIONS: u32 = crate::graphics::PEAK_STEPS + 1;
+const RESOLUTION_SCALE_STEP: u32 = 5;
+const RESOLUTION_SCALE_RANGE: u32 = MAX_RESOLUTION_SCALE - MIN_RESOLUTION_SCALE;
+const RESOLUTION_SCALE_STEPS: u32 = RESOLUTION_SCALE_RANGE / RESOLUTION_SCALE_STEP;
 
 impl H {
     fn slider(self, s: &Settings) -> Option<f32> {
@@ -863,7 +937,10 @@ impl H {
                 Some(i as f32 / (LOD_STEPS.len() - 1) as f32)
             }
             H::Workers => Some(g.workers as f32 / max_workers() as f32),
-            H::ResolutionScale => Some((g.resolution_scale as f32 - 50.0) / 150.0),
+            H::ResolutionScale => Some(
+                (g.resolution_scale as f32 - MIN_RESOLUTION_SCALE as f32)
+                    / RESOLUTION_SCALE_RANGE as f32,
+            ),
             H::TargetFps => Some((g.target_fps as f32 - 30.0) / 210.0),
             H::UpscalingSharpness => Some(g.upscaling_sharpness as f32 / 100.0),
             // Auto, then 10..480 by 10.
@@ -885,7 +962,7 @@ impl H {
             H::EntityCullingPrecheck => Some(32),
             H::UploadBudget => Some((UPLOAD_STEPS.len() - 1) as u32),
             H::Workers => Some(max_workers()),
-            H::ResolutionScale => Some(30),
+            H::ResolutionScale => Some(RESOLUTION_SCALE_STEPS),
             H::TargetFps => Some(42),
             H::UpscalingSharpness => Some(20),
             H::HdrPaperWhite | H::HdrUiBrightness => Some(crate::graphics::NITS_STEPS),
@@ -996,6 +1073,7 @@ impl H {
                 },
             ),
             H::Upscaling => labelled("Upscaling", g.upscaling.label()),
+            H::Upscaler => labelled("Upscaler", g.upscaler.label()),
             H::UpscalingSharpness => {
                 labelled("Upscaling Sharpness", format!("{}%", g.upscaling_sharpness))
             }
@@ -1030,7 +1108,10 @@ impl H {
                 }),
             ),
             H::BatteryMode => labelled("Battery Mode", on_off(g.battery)),
+            H::ThermalFps => labelled("Thermal FPS Limit", on_off(g.thermal_fps)),
             H::ShadowCache => labelled("Shadow Cache", on_off(g.shadow_cache)),
+            H::ShadowQuality => labelled("Shadow Quality", format!("{}x", g.shadow_quality)),
+            H::MaxShadowDistance => labelled("Max Shadow Distance", g.max_shadow_distance),
             H::RayTracing => labelled("Ray Tracing", g.ray_tracing.label()),
             // A press across the row, as Calibrate...: the list it opens shows the pick.
             H::ShaderPacks => Text::literal(lang::get("Shader Packs...")),
@@ -1049,6 +1130,9 @@ impl H {
                     Overlay::Graph => "FPS and Graph",
                 },
             ),
+            H::ShowCoordinates => labelled("Show Coordinates", on_off(s.bedrock_hud_coordinates)),
+            H::ShowPaperDoll => labelled("Show Paper Doll", on_off(s.bedrock_hud_paper_doll)),
+            H::BedrockChat => labelled("Bedrock Chat", on_off(s.bedrock_hud_chat_layout)),
         }
     }
     fn set_slider(self, s: &mut Settings, v: f32) {
@@ -1064,7 +1148,10 @@ impl H {
                 g.lod_distance = LOD_STEPS[(v * (LOD_STEPS.len() - 1) as f32).round() as usize]
             }
             H::Workers => g.workers = (v * max_workers() as f32).round() as u32,
-            H::ResolutionScale => g.resolution_scale = (50.0 + (v * 30.0).round() * 5.0) as u32,
+            H::ResolutionScale => {
+                let step = (v.clamp(0.0, 1.0) * RESOLUTION_SCALE_STEPS as f32).round() as u32;
+                g.resolution_scale = MIN_RESOLUTION_SCALE + step * RESOLUTION_SCALE_STEP;
+            }
             H::TargetFps => g.target_fps = (30.0 + (v * 42.0).round() * 5.0) as u32,
             H::UpscalingSharpness => g.upscaling_sharpness = (v * 20.0).round() as u32 * 5,
             H::HdrPaperWhite => g.hdr_paper_white = crate::graphics::nits_at(v),
@@ -1145,6 +1232,7 @@ impl H {
                 let next = step(&Upscaling::ALL, g.upscaling, back);
                 set_upscaling(g, next);
             }
+            H::Upscaler => g.upscaler = step(&TemporalUpscaler::ALL, g.upscaler, back),
             H::ScreenshotQuality => {
                 g.screenshot_quality = step(
                     &crate::graphics::SCREENSHOT_QUALITIES,
@@ -1165,7 +1253,15 @@ impl H {
             }
             H::HdrLook => g.hdr_look = step(&HdrLook::ALL, g.hdr_look, back),
             H::BatteryMode => g.battery = !g.battery,
+            H::ThermalFps => g.thermal_fps = !g.thermal_fps,
             H::ShadowCache => g.shadow_cache = !g.shadow_cache,
+            H::ShadowQuality => {
+                g.shadow_quality = step(&crate::graphics::SHADOW_QUALITIES, g.shadow_quality, back)
+            }
+            H::MaxShadowDistance => {
+                let all: Vec<u32> = (1..=8).map(|n| n * 4).collect();
+                g.max_shadow_distance = step(&all, g.max_shadow_distance, back)
+            }
             H::RayTracing => g.ray_tracing = step(&RayTracingMode::ALL, g.ray_tracing, back),
             H::GraphicsApi => {
                 let next = step(GraphicsApi::choices(), g.api, back);
@@ -1185,6 +1281,9 @@ impl H {
                     back,
                 )
             }
+            H::ShowCoordinates => s.bedrock_hud_coordinates = !s.bedrock_hud_coordinates,
+            H::ShowPaperDoll => s.bedrock_hud_paper_doll = !s.bedrock_hud_paper_doll,
+            H::BedrockChat => s.bedrock_hud_chat_layout = !s.bedrock_hud_chat_layout,
             _ => {}
         }
     }
@@ -1483,10 +1582,14 @@ impl Item {
             Item::Horizon(H::DynamicResolution) => g.dynamic_resolution,
             Item::Horizon(H::DitherCutoutMips) => g.dither_cutout_mips,
             Item::Horizon(H::BatteryMode) => g.battery,
+            Item::Horizon(H::ThermalFps) => g.thermal_fps,
             Item::Horizon(H::ShadowCache) => g.shadow_cache,
             Item::Horizon(H::TranslucentBatching) => {
                 g.translucent_batching && crate::graphics::translucent_batching_offered()
             }
+            Item::Horizon(H::ShowCoordinates) => s.bedrock_hud_coordinates,
+            Item::Horizon(H::ShowPaperDoll) => s.bedrock_hud_paper_doll,
+            Item::Horizon(H::BedrockChat) => s.bedrock_hud_chat_layout,
             Item::Vanilla(Opt::Vsync) => s.vsync,
             Item::Extra(e) => return e.switch(&s.extras),
             Item::Vanilla(Opt::Fullscreen) => s.fullscreen,
@@ -1564,10 +1667,16 @@ impl Item {
                         | H::ParallelTick
                         | H::FrameGeneration
                         | H::BatteryMode
+                        | H::ThermalFps
                         | H::ShadowCache
+                        | H::ShadowQuality
+                        | H::MaxShadowDistance
                         | H::RayTracing
                         | H::GraphicsApi
                         | H::TranslucentBatching
+                        | H::ShowCoordinates
+                        | H::ShowPaperDoll
+                        | H::BedrockChat
                 )
                 | Item::Vanilla(
                     Opt::GuiScale
@@ -1611,10 +1720,15 @@ impl Item {
     }
 }
 
-/// Whether a setting is on the screen now: Upscaling only while TAA is, which does it.
+/// Whether a setting is on the screen now: the Upscaler only while TAA is, which picking an
+/// Upscaling ratio turns on. Upscaling itself is always there: under a `shaders/` pack it
+/// sizes the pack's picture whatever the anti-aliasing (FSR 1 or FSR 3.1 rebuild it).
 fn shown(item: Item, s: &Settings) -> bool {
     match item {
-        Item::Horizon(H::Upscaling) => s.horizon.taa,
+        Item::Horizon(H::Upscaler) => s.horizon.taa,
+        Item::Horizon(H::ShowCoordinates | H::ShowPaperDoll | H::BedrockChat) => {
+            s.bedrock_hud_available
+        }
         Item::Extra(crate::extras::Item::Fullbright) => !s.fullbright_held,
         _ => true,
     }
@@ -1705,7 +1819,20 @@ fn read(s: &Settings) -> impl std::fmt::Debug + '_ {
         &s.language,
         s.force_unicode,
     );
-    (&s.horizon, &s.extras, distances, frames, picture, window)
+    (
+        &s.horizon,
+        &s.extras,
+        distances,
+        frames,
+        picture,
+        window,
+        (
+            s.bedrock_hud_available,
+            s.bedrock_hud_coordinates,
+            s.bedrock_hud_paper_doll,
+            s.bedrock_hud_chat_layout,
+        ),
+    )
 }
 
 /// Horizon's graphics screen on the settings shell (`settings_shell`): its pages and rows from
@@ -1839,6 +1966,9 @@ impl Screen for GraphicsScreen {
         s.extras.fullbright = b.extras.fullbright;
         s.extras.dynamic_lights = b.extras.dynamic_lights;
         s.extras.hide_block_particles = b.extras.hide_block_particles;
+        s.bedrock_hud_coordinates = b.bedrock_hud_coordinates;
+        s.bedrock_hud_paper_doll = b.bedrock_hud_paper_doll;
+        s.bedrock_hud_chat_layout = b.bedrock_hud_chat_layout;
         s.attack_indicator = b.attack_indicator;
         s.autosave_indicator = b.autosave_indicator;
         s.clouds = b.clouds.clone();
@@ -1981,11 +2111,22 @@ mod tests {
             );
             ui.listed(s, SIZE)
         };
-        // Upscaling shows only with TAA, off by default.
+        // The Upscaler shows only with TAA, off by default; Bedrock HUD rows only when active.
         let on = |page| -> Vec<(Page, Item)> {
             items()
                 .into_iter()
-                .filter(|(p, i)| *p == page && *i != Item::Horizon(H::Upscaling))
+                .filter(|(p, i)| {
+                    *p == page
+                        && !matches!(
+                            i,
+                            Item::Horizon(
+                                H::Upscaler
+                                    | H::ShowCoordinates
+                                    | H::ShowPaperDoll
+                                    | H::BedrockChat
+                            )
+                        )
+                })
                 .collect()
         };
         assert_eq!(settings(&mut ui, &s), on(Page::General));
@@ -2015,8 +2156,14 @@ mod tests {
 
     #[test]
     fn a_720p_window_keeps_the_page_list_the_buttons_and_five_rows() {
-        // 1280x720 at GUI scale 3.
-        let size = (427.0, 240.0);
+        // 1280x720 at GUI scale 3: five rows, and a page list too long for the side, which
+        // the shell collapses into one `‹ Name ›` row (shader_ui's test of that) rather than
+        // run it into Undo.
+        let cols = Columns::of(427.0, 240.0);
+        assert!((cols.bottom - cols.top) / style::ROW >= 5.0);
+        assert!(cols.page_room() < Page::ALL.len());
+        // At GUI scale 2 every page is listed, clear of the buttons.
+        let size = (640.0, 360.0);
         let mut s = Settings::default();
         let mut ui = ui();
         ui.screen.benchmark = Some(
@@ -2564,6 +2711,35 @@ mod tests {
     }
 
     #[test]
+    fn shadow_quality_and_max_shadow_distance_cycle_through_their_choices() {
+        let mut s = Settings::default();
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            Item::Horizon(H::ShadowQuality).cycle(&mut s, false, [854, 480], &NONE);
+            seen.push(s.horizon.shadow_quality);
+        }
+        assert_eq!(seen, [1.5, 2.0, 0.25, 0.5, 0.75, 1.0]);
+        Item::Horizon(H::MaxShadowDistance).cycle(&mut s, false, [854, 480], &NONE);
+        assert_eq!(s.horizon.max_shadow_distance, 4);
+        Item::Horizon(H::MaxShadowDistance).cycle(&mut s, true, [854, 480], &NONE);
+        assert_eq!(s.horizon.max_shadow_distance, 32);
+    }
+
+    #[test]
+    fn the_upscaler_cycles_taa_and_fsr_and_shows_only_with_taa() {
+        let mut s = Settings::default();
+        let item = Item::Horizon(H::Upscaler);
+        assert!(!shown(item, &s));
+        s.horizon.taa = true;
+        assert!(shown(item, &s));
+        item.cycle(&mut s, false, [854, 480], &NONE);
+        assert_eq!(s.horizon.upscaler, TemporalUpscaler::Fsr);
+        assert_eq!(item.label(&s, &NONE).plain(), "Upscaler: AMD FSR 3.1");
+        item.cycle(&mut s, false, [854, 480], &NONE);
+        assert_eq!(s.horizon.upscaler, TemporalUpscaler::Taa);
+    }
+
+    #[test]
     fn screenshot_quality_cycles_1_2_4_8_and_keeps_the_preset() {
         let mut s = Settings::default();
         Item::Horizon(H::Preset).cycle(&mut s, false, [854, 480], &NONE);
@@ -2576,6 +2752,20 @@ mod tests {
         Item::Horizon(H::ScreenshotQuality).cycle(&mut s, true, [854, 480], &NONE);
         assert_eq!(s.horizon.screenshot_quality, 8);
         assert_eq!(s.horizon.preset, Preset::FullPerformance);
+    }
+
+    #[test]
+    fn resolution_scale_slider_reaches_25_percent_in_five_point_steps() {
+        let mut s = Settings::default();
+        let slider = H::ResolutionScale;
+        let steps = slider.slider_steps().unwrap();
+        assert_eq!(steps, 35);
+        for step in 0..=steps {
+            let position = step as f32 / steps as f32;
+            slider.set_slider(&mut s, position);
+            assert_eq!(s.horizon.resolution_scale, 25 + step * 5);
+            assert!((slider.slider(&s).unwrap() - position).abs() < f32::EPSILON);
+        }
     }
 
     #[test]
@@ -2618,10 +2808,11 @@ mod tests {
         assert_eq!(s.horizon.upscaling, Upscaling::Native);
         assert_eq!(item.label(&s, &NONE).plain(), "Anti-aliasing: Off");
 
-        // The Upscaling row is only on the screen while TAA is on.
-        assert!(!shown(upscaling, &s));
-        s.horizon.taa = true;
+        // The Upscaling row is always on the screen, the Upscaler only while TAA is on.
         assert!(shown(upscaling, &s));
+        assert!(!shown(Item::Horizon(H::Upscaler), &s));
+        s.horizon.taa = true;
+        assert!(shown(Item::Horizon(H::Upscaler), &s));
     }
 
     #[test]
@@ -3422,6 +3613,63 @@ mod tests {
         set_key(&mut s, "fog", "true").unwrap();
         assert!(s.horizon.fog);
         assert_eq!(s.horizon.workers, 128);
+    }
+
+    #[test]
+    fn bedrock_hud_toggles_hide_when_unavailable_and_flip_without_touching_preset() {
+        let mut s = Settings::default();
+        s.horizon.preset = Preset::Balanced;
+        let coords = Item::Horizon(H::ShowCoordinates);
+        let doll = Item::Horizon(H::ShowPaperDoll);
+        let chat = Item::Horizon(H::BedrockChat);
+        assert!(!shown(coords, &s));
+        assert!(!shown(doll, &s));
+        assert!(!shown(chat, &s));
+
+        s.bedrock_hud_available = true;
+        assert!(shown(coords, &s));
+        assert!(shown(doll, &s));
+        assert!(shown(chat, &s));
+        assert_eq!(coords.switch(&s), Some(true));
+        assert_eq!(doll.switch(&s), Some(false));
+        assert_eq!(chat.switch(&s), Some(true));
+
+        let mut ui = ui();
+        let coords_rect = row(&mut ui, &s, coords);
+        assert_eq!(
+            press(
+                &mut ui,
+                &mut s,
+                (coords_rect[0] + 4.0, coords_rect[1] + 4.0)
+            ),
+            [CLICK, CHANGED]
+        );
+        assert!(!s.bedrock_hud_coordinates);
+        assert_eq!(s.horizon.preset, Preset::Balanced);
+
+        let doll_rect = row(&mut ui, &s, doll);
+        assert_eq!(
+            press(&mut ui, &mut s, (doll_rect[0] + 4.0, doll_rect[1] + 4.0)),
+            [CLICK, CHANGED]
+        );
+        assert!(s.bedrock_hud_paper_doll);
+        assert_eq!(s.horizon.preset, Preset::Balanced);
+
+        let chat_rect = row(&mut ui, &s, chat);
+        assert_eq!(
+            press(&mut ui, &mut s, (chat_rect[0] + 4.0, chat_rect[1] + 4.0)),
+            [CLICK, CHANGED]
+        );
+        assert!(!s.bedrock_hud_chat_layout);
+
+        let undo = Columns::of(SIZE.0, SIZE.1).button(1);
+        assert_eq!(
+            press(&mut ui, &mut s, (undo[0] + 2.0, undo[1] + 2.0)),
+            [CLICK, CHANGED]
+        );
+        assert!(s.bedrock_hud_coordinates);
+        assert!(!s.bedrock_hud_paper_doll);
+        assert!(s.bedrock_hud_chat_layout);
     }
 }
 
