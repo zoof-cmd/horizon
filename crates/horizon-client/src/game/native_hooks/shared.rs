@@ -2750,6 +2750,14 @@ impl Game<'_> {
             .map_or_else(|| self.own_entity_id(), |id| id as i32);
         (self.native_acting_id(), entity)
     }
+    /// Handle for the same clicker on either logical side.
+    pub(super) fn native_clicker_ref(&mut self) -> Option<PlayerRef> {
+        let (uuid, id) = self.native_clicker();
+        Some(mod_api::__private::game::player_ref(
+            mod_api::EntityRef::new(self.native_lifecycle.epoch()?, u32::try_from(id).ok()?),
+            uuid,
+        ))
+    }
     /// `PlayerInteractEvent.RightClickBlock` for a click on `hit` with
     /// `hand` holding `stack`: what the mods let it use.
     pub(super) fn right_click_block(

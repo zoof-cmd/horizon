@@ -8,9 +8,10 @@ impl Game<'_> {
         kind: &str,
         stack: Option<&ItemStack>,
         location: [f64; 3],
+        player: Option<PlayerRef>,
         claimed: &mut bool,
     ) {
-        self.fire_entity_interact_specific(entity, kind, stack, location, claimed);
+        self.fire_entity_interact_specific(entity, kind, stack, location, player, claimed);
     }
 }
 
@@ -74,6 +75,7 @@ mod tests {
                         "minecraft:cow",
                         Some(&stack),
                         at,
+                        None,
                         &mut claimed,
                     );
                     assert_eq!(claimed, claim);

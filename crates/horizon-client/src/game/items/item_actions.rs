@@ -125,6 +125,7 @@ impl Game<'_> {
             };
             let kind = self.target_type(entity);
             let stack = self.held().cloned();
+            let player = self.native_clicker_ref();
             let mut claimed = false;
             if let Some(location) = location {
                 self.native_entity_interact_specific(
@@ -132,6 +133,7 @@ impl Game<'_> {
                     &kind,
                     stack.as_ref(),
                     location,
+                    player,
                     &mut claimed,
                 );
             }
@@ -147,6 +149,7 @@ impl Game<'_> {
                 id,
                 &kind,
                 stack.as_ref(),
+                player,
                 &mut result,
             );
             if let Some(answer) = result

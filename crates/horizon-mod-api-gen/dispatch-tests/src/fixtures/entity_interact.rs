@@ -27,6 +27,7 @@ fn entity_interact_reports_each_typed_hand() {
             42,
             "minecraft:zombie",
             None,
+            None,
             &mut result,
         );
         assert_eq!(
