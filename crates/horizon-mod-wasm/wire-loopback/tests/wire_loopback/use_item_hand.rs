@@ -164,6 +164,7 @@ fn generated_guest_item_dispatch_preserves_hands_sides_and_results() {
                         entity: 42,
                         kind: "minecraft:zombie",
                         stack: Some(&stack),
+                        player: None,
                     },
                 );
                 assert!(SEEN.get());

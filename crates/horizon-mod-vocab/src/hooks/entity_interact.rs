@@ -5,8 +5,8 @@ pub trait Hooks {
     /// A player right-clicks, in the level `dimension` (a `&str`), the entity `entity` (`Entity.getId`) of type
     /// `kind` (`minecraft:cow`) with `hand` (`Hand::Main` or `Hand::Off`), holding `stack` (none in an
     /// empty hand): where `Player.interactOn` starts, before the entity's own
-    /// `player` identifies the clicker when its handle is available.
-    /// `interact` and the item's `interactLivingEntity`. Both logical sides
+    /// `interact` and the item's `interactLivingEntity`. `player` identifies
+    /// the clicker when its handle is available. Both logical sides
     /// answer independently, once per hand, main hand before off hand.
     /// A consuming client result ends the loop; only Success swings there.
     /// SuccessServer and Consume consume without a client swing. Fail stops

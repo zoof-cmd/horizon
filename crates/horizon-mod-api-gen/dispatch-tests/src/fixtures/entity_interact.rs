@@ -10,6 +10,7 @@ fn entity_interact_reports_each_typed_hand() {
         ) -> Option<InteractionResult> {
             assert!(matches!(event.hand, Hand::Main | Hand::Off));
             assert_eq!(event.dimension, "minecraft:the_nether");
+            assert!(event.player.is_none());
             if event.hand == Hand::Off {
                 Some(InteractionResult::SuccessServer)
             } else {
