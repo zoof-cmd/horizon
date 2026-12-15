@@ -147,7 +147,6 @@ impl Game<'_> {
             // `store_owner` swaps them in for the pause save: the owner's guest
             // record holds a stored map, and enqueuing it as-is would overwrite
             // the file the level save just wrote with the live values.
-            let owner = host.owner.as_ref().map(|o| o.uuid);
             let live = owner.map(|_| self.player_state.attachments.clone());
             let tick = host.hub.ticks;
             let max_stack = |stack: &ItemStack| stack.max_stack_size(world_items!(self));

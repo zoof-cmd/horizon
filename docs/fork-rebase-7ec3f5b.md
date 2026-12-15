@@ -6,7 +6,7 @@ has not yet been built or tested; the combined graphics paths require CI validat
 - `crates/horizon-client-render/src/entity.wgsl` → upstream unwarped sky plus fork's far-plane late sky, using upstream's unwarped vertex path.
 - `crates/horizon-client-render/src/gfx/flat.rs` → upstream scratch cleanup plus fork's submitted-range tracking.
 - `crates/horizon-client/src/game/interface/perspective.rs` → both independent tests, upstream detached camera and fork parked-pointer preview.
-- `crates/horizon-client/src/game/network/remote/apply_packet.rs` → upstream chunk-batch calculator instead of the duplicate fork implementation.
+- `crates/horizon-client/src/game/network/remote/apply_packet.rs` → use the fork's shared `horizon_protocol::chunk_batch::BatchSize` for both the game and bots. Its initial rate, elapsed-time measurement, clamp and smoothing match the upstream calculator; chunk decoding remains on the fork's asynchronous decoder, independently of batch pacing. Each remote connection and replay gets its own calculator.
 - `crates/horizon-client/src/game/network/remote_chunks.rs` → both upstream heightmap and fork asynchronous decoder tests.
 - `crates/horizon-client-render/src/gfx/native_post.rs` → fork Hi-Z bindings with upstream texture-entry API.
 - `crates/horizon-client-render/src/streaming.rs` → upstream failed-generation tracking and fork load retries retained separately.

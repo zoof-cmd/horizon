@@ -64,7 +64,16 @@ impl Game<'_> {
         let mut result = None;
         let dimension = self.dim.id();
         let player = self.native_clicker_ref();
-        self.native_entity_interact(dimension, hand, id, &kind, stack.as_ref(), player, &mut result);
+        let snapshot = stack.as_ref().map(|s| s.try_into_api()).transpose().ok()?;
+        self.native_entity_interact(mod_api::__private::EntityInteractCall {
+            dimension,
+            hand,
+            entity: id,
+            kind: &kind,
+            stack: snapshot.as_ref(),
+            player,
+            result: &mut result,
+        });
         match result? {
             mod_api::InteractionResult::Pass | mod_api::InteractionResult::TryWithEmptyHand => None,
             answer => Some(

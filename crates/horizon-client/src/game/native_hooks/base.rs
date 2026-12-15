@@ -762,15 +762,9 @@ impl Game<'_> {
     /// Only the client's own consuming answer stops its hand loop.
     pub(in crate::game) fn native_entity_interact(
         &mut self,
-        dimension: &str,
-        hand: Hand,
-        entity: i32,
-        kind: &str,
-        stack: Option<&ItemStack>,
-        player: Option<PlayerRef>,
-        result: &mut Option<mod_api::InteractionResult>,
+        call: mod_api::__private::EntityInteractCall<'_>,
     ) {
-        self.fire_entity_interact(dimension, hand, entity, kind, stack, player, result);
+        self.fire_entity_interact(call);
     }
     /// A player left-clicks the block `state` at `pos`, `face` the face hit
     /// (`[0, 1, 0]` is the top): where `ServerPlayerGameMode.handleBlockBreakAction`

@@ -23,13 +23,15 @@ fn entity_interact_reports_each_typed_hand() {
         let mut result = None;
         dispatch_entity_interact(
             HostSide::Server(&mut TestHost),
-            "minecraft:the_nether",
-            hand,
-            42,
-            "minecraft:zombie",
-            None,
-            None,
-            &mut result,
+            calls::EntityInteractCall {
+                dimension: "minecraft:the_nether",
+                hand,
+                entity: 42,
+                kind: "minecraft:zombie",
+                stack: None,
+                player: None,
+                result: &mut result,
+            },
         );
         assert_eq!(
             result,

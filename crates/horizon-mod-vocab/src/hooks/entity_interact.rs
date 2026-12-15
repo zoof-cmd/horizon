@@ -20,5 +20,13 @@ pub trait Hooks {
         out = "result",
         neoforge = "PlayerInteractEvent.EntityInteract"
     )]
-    fn entity_interact();
+    fn entity_interact(
+        dimension: &str,
+        hand: Hand,
+        entity: i32,
+        kind: &str,
+        stack: Option<&ItemStack>,
+        player: Option<PlayerRef>,
+        result: &mut Option<InteractionResult>,
+    );
 }

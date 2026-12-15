@@ -329,8 +329,6 @@ pub struct Camera {
     pub near: f32,
     pub far: f32,
     pub fov_y: f32,
-    /// `WorldWarp::uniform` of the frame's warp, which moving things are drawn with.
-    pub world_warp: super::world_warp::WarpUniform,
 }
 
 impl FrameGen {

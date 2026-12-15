@@ -14596,7 +14596,6 @@ impl Renderer {
                     near: NEAR_PLANE,
                     far: frame.depth_far,
                     fov_y: frame.fov_degrees.to_radians(),
-                    world_warp: WorldWarp::uniform(frame.world_warp),
                 };
                 let overlay = Overlay {
                     hand_quads: hand_quads * u32::from(!pack_draws_hand),
@@ -14689,7 +14688,6 @@ impl Renderer {
                 near: NEAR_PLANE,
                 far: frame.depth_far,
                 fov_y: frame.fov_degrees.to_radians(),
-                world_warp: WorldWarp::uniform(frame.world_warp),
             };
             let overlay = Overlay {
                 hand_quads: hand_quads * u32::from(!pack_draws_hand),

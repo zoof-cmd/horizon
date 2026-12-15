@@ -143,15 +143,17 @@ impl Game<'_> {
             }
             let mut result = None;
             let dimension = self.dim.id();
-            self.native_entity_interact(
-                dimension,
-                self.hand,
-                id,
-                &kind,
-                stack.as_ref(),
-                player,
-                &mut result,
-            );
+            if let Ok(snapshot) = stack.as_ref().map(|s| s.try_into_api()).transpose() {
+                self.native_entity_interact(mod_api::__private::EntityInteractCall {
+                    dimension,
+                    hand: self.hand,
+                    entity: id,
+                    kind: &kind,
+                    stack: snapshot.as_ref(),
+                    player,
+                    result: &mut result,
+                });
+            }
             if let Some(answer) = result
                 && !matches!(
                     answer,

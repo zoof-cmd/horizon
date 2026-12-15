@@ -271,7 +271,7 @@ impl Game<'_> {
             // ClientPacketListener.handleChunkBatchStart.
             C::ChunkBatchStart(_) => {
                 if let Some(r) = self.remote.as_mut() {
-                    r.chunk_batch.on_batch_start();
+                    r.chunk_batch.start();
                 }
             }
             // ClientPacketListener.handleChunkBatchFinished: fold the batch
@@ -280,7 +280,10 @@ impl Game<'_> {
                 let chunks_per_tick = self
                     .remote
                     .as_mut()
-                    .map_or(64.0, |r| r.chunk_batch.on_batch_finished(p.size));
+                    .map_or(64.0, |r| {
+                        r.chunk_batch.finished(p.size);
+                        r.chunk_batch.desired_chunks_per_tick()
+                    });
                 self.send(S::ChunkBatchReceived(play::ChunkBatchReceived {
                     chunks_per_tick,
                 }));
