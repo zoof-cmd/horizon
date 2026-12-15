@@ -20,6 +20,7 @@ struct Probe {
     answer: Arc<AtomicU8>,
     hands: Arc<Mutex<Vec<mod_api::Hand>>>,
     claim_entity: Arc<AtomicBool>,
+    fail_entity: Arc<AtomicBool>,
     discard: Arc<AtomicBool>,
 }
 #[mod_api::__subscriptions]
@@ -36,7 +37,9 @@ impl Hooks for Probe {
         event: &mut EntityInteractEvent<'_>,
     ) -> Option<InteractionResult> {
         self.hands.lock().unwrap().push(event.hand);
-        if self.claim_entity.load(Ordering::Relaxed) {
+        if self.fail_entity.load(Ordering::Relaxed) {
+            Some(InteractionResult::Fail)
+        } else if self.claim_entity.load(Ordering::Relaxed) {
             Some(InteractionResult::SuccessServer)
         } else {
             None
@@ -91,6 +94,7 @@ fn setup(game: &mut Game<'_>, probe: &Probe, kind: &str, id: u32) {
     probe.calls.lock().unwrap().clear();
     probe.answer.store(1, Ordering::Relaxed);
     probe.claim_entity.store(false, Ordering::Relaxed);
+    probe.fail_entity.store(false, Ordering::Relaxed);
     probe.discard.store(false, Ordering::Relaxed);
 }
 fn target(id: i32) -> Option<InteractTarget> {
@@ -212,6 +216,14 @@ fn actual_item_interact_mob_fallback_priority_and_filters_isolated() {
         );
 
         // Existing API 29 owns the earlier phase and retains its usual swing.
+        setup(&mut game, &probe, "minecraft:zombie", 42);
+        probe.fail_entity.store(true, Ordering::Relaxed);
+        probe.hands.lock().unwrap().clear();
+        game.use_item_as_player().unwrap();
+        assert_eq!(*probe.hands.lock().unwrap(), [mod_api::Hand::Main]);
+        assert!(probe.calls.lock().unwrap().is_empty());
+        assert_eq!(game.swings_started, 0);
+
         setup(&mut game, &probe, "minecraft:zombie", 42);
         probe.claim_entity.store(true, Ordering::Relaxed);
         assert!(game.interact_entity(target(42)).unwrap());
