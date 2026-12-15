@@ -33,8 +33,7 @@ jobs:
     name: Signed Android ARM64 APK
     runs-on: ubuntu-24.04
     timeout-minutes: 180
-    # Test branches have no signing secrets. The job would fail there and GitHub would cancel the
-    # SDK jobs those branches exist to try out, so it is skipped and `create release` stays skipped.
+    # Test branches and the upstream-integration branch publish without Android signing.
     if: ${{ !startsWith(github.ref, 'refs/heads/test/') && github.ref != 'refs/heads/release/full-7ec3f5b' }}
     permissions:
       contents: read
