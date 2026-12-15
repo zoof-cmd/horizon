@@ -10,3 +10,5 @@ The merge from 83fb8bb is incomplete and has not been built or tested.
 - `crates/horizon-client-render/src/gfx/native_post.rs` → fork Hi-Z bindings with upstream texture-entry API.
 - `crates/horizon-client-render/src/streaming.rs` → upstream failed-generation tracking and fork load retries retained separately.
 - `crates/horizon-client/assets/horizon/lang/en_us.json` → retain both upstream and fork translation entries.
+- `crates/horizon-client-render/src/lod.rs` → retain upstream waiting-source queues with fork's shared secondary thread budget and matching tests.
+- `crates/horizon-client/src/game/modding/native_entity_refs.rs` → retain fork entity index and upstream TNT-grid fallback and ordering.

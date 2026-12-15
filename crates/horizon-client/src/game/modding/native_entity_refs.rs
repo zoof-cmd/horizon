@@ -23,7 +23,7 @@ mod save_lending;
 use super::{
     Game,
     commands::Target,
-    entity::{Entity as _, entity_lists_of, for_each_entity},
+    entity::{Entity as _, entity_lists_of, for_each_entity, with_entity},
     transactions::After,
 };
 use horizon_core::geometry::{Aabb, Vec3};
@@ -332,10 +332,53 @@ impl Game<'_> {
     }
     /// The entity lists' entities whose boxes meet `bounds`, in list order.
     fn listed_entities_in(&self, bounds: Aabb) -> Vec<u32> {
+        let candidates = self
+            .entity_query_index
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut index| index.candidates(self, bounds));
+        let Some(candidates) = candidates else {
+            return self.listed_entities_scan(bounds);
+        };
+        let count = candidates.len() as u64;
+        let mut ids = Vec::new();
+        for handle in candidates {
+            with_entity!(self, handle, entity => {
+                if entity.id() != 0 && !entity.is_removed() && bounds.intersects(entity.bounds()) {
+                    ids.push(entity.id());
+                }
+            });
+        }
+        horizon_client::server_perf::world::record_entity_query(
+            self.is_logical_server(),
+            self.entity_handles().size_hint().0 as u64,
+            count,
+            ids.len() as u64,
+        );
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            ids,
+            self.listed_entities_scan_unmeasured(bounds),
+            "entity section index diverged"
+        );
+        ids
+    }
+
+    fn listed_entities_scan(&self, bounds: Aabb) -> Vec<u32> {
+        let ids = self.listed_entities_scan_unmeasured(bounds);
+        horizon_client::server_perf::world::record_entity_query(
+            self.is_logical_server(),
+            self.entity_handles().size_hint().0 as u64,
+            self.entity_handles().size_hint().0 as u64,
+            ids.len() as u64,
+        );
+        ids
+    }
+
+    fn listed_entities_scan_unmeasured(&self, bounds: Aabb) -> Vec<u32> {
         macro_rules! scan {
             ($lists:expr, $ids:expr) => {
                 for_each_entity!($lists, entity => {
-                    // The join flush assigns zero IDs later; a handle could alias another entity.
                     if entity.id() != 0 && !entity.is_removed() && bounds.intersects(entity.bounds()) {
                         $ids.push(entity.id());
                     }
@@ -343,9 +386,7 @@ impl Game<'_> {
             };
         }
         let all = entity_lists_of!(self);
-        // The primed TNT, which can number in the tens of thousands, come from the TNT list's cell grid: only
-        // those whose position is within a block of the box are looked at, each checked as the walk checks it, and
-        // they stand in the list order between the lists before and after theirs.
+        // Preserve upstream's TNT grid acceleration and entity-list order in the fallback.
         let candidates = {
             let (lo, hi) = (bounds.min_position(), bounds.max_position());
             self.tnts.grid_indices(
