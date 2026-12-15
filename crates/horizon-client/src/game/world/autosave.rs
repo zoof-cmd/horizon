@@ -137,9 +137,6 @@ impl Game<'_> {
             self.keep_owner_files,
         );
         if save_guests && let Some(host) = self.lan.as_mut() {
-            let owner = (!dedicated)
-                .then(|| host.owner.as_ref().map(|o| o.uuid))
-                .flatten();
             // The vehicle tree goes into a player's file when they leave
             // (`take_parent_vehicle`); here it stays in the chunk saves.
             use horizon_core::provenance::{Pass, Place};
