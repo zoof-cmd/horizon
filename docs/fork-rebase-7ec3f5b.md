@@ -7,3 +7,6 @@ The merge from 83fb8bb is incomplete and has not been built or tested.
 - `crates/horizon-client/src/game/interface/perspective.rs` → both independent tests, upstream detached camera and fork parked-pointer preview.
 - `crates/horizon-client/src/game/network/remote/apply_packet.rs` → upstream chunk-batch calculator instead of the duplicate fork implementation.
 - `crates/horizon-client/src/game/network/remote_chunks.rs` → both upstream heightmap and fork asynchronous decoder tests.
+- `crates/horizon-client-render/src/gfx/native_post.rs` → fork Hi-Z bindings with upstream texture-entry API.
+- `crates/horizon-client-render/src/streaming.rs` → upstream failed-generation tracking and fork load retries retained separately.
+- `crates/horizon-client/assets/horizon/lang/en_us.json` → retain both upstream and fork translation entries.
