@@ -696,6 +696,7 @@ impl Post {
         self.taa_this_frame = TaaUniform {
             reproject: reproject.as_mat4().to_cols_array_2d(),
             jitter: [jitter.x, jitter.y, reset, 0.0],
+            motion: bytemuck::Zeroable::zeroed(),
             sizes: [
                 size[0] as f32,
                 size[1] as f32,

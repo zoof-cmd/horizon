@@ -6,6 +6,12 @@ struct Motion {
     reproject: mat4x4<f32>,
     // TAA's jitter fields are unused here: FSR's input vectors are unjittered.
     jitter: vec4<f32>,
+    // Match TaaUniform's world-warp fields even though FSR does not use them.
+    unproject: mat4x4<f32>,
+    previous: mat4x4<f32>,
+    offset: vec4<f32>,
+    warp: array<vec4<f32>, 2>,
+    previous_warp: array<vec4<f32>, 2>,
     // The render size in xy; zw only pads the shared uniform's output size.
     sizes: vec4<f32>,
 };
