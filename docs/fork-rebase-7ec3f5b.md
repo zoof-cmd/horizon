@@ -1,6 +1,7 @@
 # Fork integration onto 7ec3f5b (work in progress)
 
-The merge from 83fb8bb is incomplete and has not been built or tested.
+All textual conflicts from the merge of 83fb8bb have been resolved. The integration
+has not yet been built or tested; the combined graphics paths require CI validation.
 
 - `crates/horizon-client-render/src/entity.wgsl` → upstream unwarped sky plus fork's far-plane late sky, using upstream's unwarped vertex path.
 - `crates/horizon-client-render/src/gfx/flat.rs` → upstream scratch cleanup plus fork's submitted-range tracking.
