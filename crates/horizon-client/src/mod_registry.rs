@@ -28,7 +28,7 @@ pub const MANIFEST: &str = "mod-browser.json";
 const DOWNLOADS: &str = "mod-browser/downloads";
 /// The game asks the registry by this name.
 const AGENT: &str = concat!(
-    "horizon-rust/horizon/",
+    "meridian/",
     env!("CARGO_PKG_VERSION"),
     " (in-game mod browser)"
 );
@@ -110,7 +110,7 @@ pub fn listings(index: &Index, home: &Path) -> Vec<Listing> {
                 published: v.published.clone(),
                 changelog: v.changelog.clone(),
                 downloads: p.downloads,
-                page: format!("{SITE}/{}", p.id),
+                page: format!("{SITE}/{}.toml", p.id),
                 installed: installed.version_of(home, &p.id),
             })
         })
@@ -169,7 +169,7 @@ pub fn install(
 ) -> Result<Done, String> {
     let p = index
         .project(id)
-        .ok_or_else(|| format!("{id} isn't in Horizon's registry"))?;
+        .ok_or_else(|| format!("{id} isn't in the mod catalogue"))?;
     let v = installable(index, p)
         .ok_or_else(|| format!("{} has no version this game can install", p.name))?;
     let relative = format!("{}/{id}.hmod", crate::mod_list::DIR);
@@ -247,7 +247,7 @@ pub fn install(
         "number": v.version,
         "file": relative,
         "checksum": format!("SHA-256:{}", v.file.sha256),
-        "page": format!("{SITE}/{}", p.id),
+        "page": format!("{SITE}/{}.toml", p.id),
         "dependency": false,
         "verdict": if verified { "Verified" } else { "Unsigned" },
     }));

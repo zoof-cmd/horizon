@@ -129,6 +129,11 @@ pub trait Hooks: Sync {
     fn pregen_command(&self) -> bool {
         false
     }
+
+    /// Whether the owner may use pregeneration without cheats in their own world.
+    fn pregen_without_cheats(&self) -> bool {
+        false
+    }
 }
 
 /// What [`Hooks::get_the_game`] answers. The texts are translation keys of the game's own strings
@@ -403,6 +408,10 @@ pub mod engine {
     /// [`Hooks::pregen_command`]: whether any hook says so.
     pub fn pregen_command() -> bool {
         all().iter().any(|hooks| hooks.pregen_command())
+    }
+
+    pub fn pregen_without_cheats() -> bool {
+        all().iter().any(|hooks| hooks.pregen_without_cheats())
     }
 }
 

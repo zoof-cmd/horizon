@@ -56,7 +56,8 @@ pub(super) fn classify(folder: &Path, base: Option<&str>) -> Result<Routes, Fail
     let revision = build_revision(base, built_on.as_ref())?;
     // A developer install's checkout has no published surface: its mods are made for it exactly.
     if crate::developer_install::is_developer(origin) {
-        if let Some(list) = mismatch(&found, &revision) {
+        // horizon-native-build tries them anyway: the pipeline compiles them and leaves out the ones that fail.
+        if let Some(list) = mismatch(&found, &revision).filter(|_| !TRY_OTHER_PINS.load(Ordering::Relaxed)) {
             return Err(mismatch_error(&list).into());
         }
         return Ok(result);

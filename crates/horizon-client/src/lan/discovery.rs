@@ -6,7 +6,7 @@ use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Once,
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
@@ -114,7 +114,10 @@ impl Pinger {
             .spawn(move || {
                 let target = SocketAddr::V4(SocketAddrV4::new(GROUP, PORT));
                 while !flag.load(Ordering::Relaxed) {
-                    let _ = socket.send_to(message.as_bytes(), target);
+                    if let Err(error) = socket.send_to(message.as_bytes(), target) {
+                        static LOGGED: Once = Once::new();
+                        LOGGED.call_once(|| eprintln!("Armorizon: LAN announce failed: {error}"));
+                    }
                     let mut slept = Duration::ZERO;
                     while slept < INTERVAL && !flag.load(Ordering::Relaxed) {
                         std::thread::sleep(Duration::from_millis(50));
@@ -191,10 +194,15 @@ struct ScanInner {
     stop: Arc<AtomicBool>,
     /// How many games `take_found` has handed out.
     taken: Mutex<usize>,
+    /// Whether this scan took the Wi-Fi multicast lock, which it gives back when dropped.
+    multicast: bool,
 }
 impl Drop for ScanInner {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if self.multicast {
+            horizon_client_render::android_runtime::multicast(false);
+        }
     }
 }
 impl Scanner {
@@ -203,20 +211,32 @@ impl Scanner {
         let games: Games = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         // Constructing multiplayer screens in unit tests must not open the LAN.
-        if !cfg!(test)
-            && !super::test_loopback()
-            && let Ok(socket) = bind_listener()
-        {
-            let (games, stop) = (games.clone(), stop.clone());
-            let _ = std::thread::Builder::new()
-                .name("horizon-lan-scan".into())
-                .spawn(move || listen(socket, games, stop));
+        let mut multicast = false;
+        if !cfg!(test) && !super::test_loopback() {
+            match bind_listener() {
+                Ok(socket) => {
+                    // Android drops incoming multicast without this lock (a no-op elsewhere).
+                    // ponytail: held while the Multiplayer screen is open, even in the
+                    // background; release it on `suspended` if battery matters.
+                    horizon_client_render::android_runtime::multicast(true);
+                    multicast = true;
+                    let (games, stop) = (games.clone(), stop.clone());
+                    let _ = std::thread::Builder::new()
+                        .name("horizon-lan-scan".into())
+                        .spawn(move || listen(socket, games, stop));
+                }
+                Err(error) => {
+                    static LOGGED: Once = Once::new();
+                    LOGGED.call_once(|| eprintln!("Armorizon: LAN listen failed: {error}"));
+                }
+            }
         }
         Self {
             inner: Arc::new(ScanInner {
                 games,
                 stop,
                 taken: Mutex::new(0),
+                multicast,
             }),
         }
     }
@@ -227,6 +247,7 @@ impl Scanner {
                 games: Arc::new(Mutex::new(games)),
                 stop: Arc::new(AtomicBool::new(false)),
                 taken: Mutex::new(0),
+                multicast: false,
             }),
         }
     }
@@ -274,6 +295,7 @@ mod tests {
                 games: Arc::default(),
                 stop: Arc::default(),
                 taken: Mutex::new(0),
+                multicast: false,
             }),
         };
         let found = |s: &Scanner| -> Vec<usize> { s.take_found().iter().map(|f| f.0).collect() };

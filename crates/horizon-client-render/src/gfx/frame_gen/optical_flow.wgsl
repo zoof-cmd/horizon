@@ -38,6 +38,8 @@ struct Params {
     frame_index: u32,
     transfer_function: u32,
     min_max_luminance: vec2<f32>,
+    // Horizon's: display pixels per luma pixel on a side, 1 or 2 (a 2x2 average).
+    color_scale: u32,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -178,29 +180,47 @@ fn prepare_luma(@builtin(global_invocation_id) gid: vec3<u32>) {
             if any(pos >= params.display) {
                 continue;
             }
-            let c = textureLoad(input_color, pos, 0).rgb;
             var y_lum = 0.0;
-            if params.transfer_function == 0u {
-                y_lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-            } else if params.transfer_function == 1u {
-                let linear = linear_from_pq(c) * (10000.0 / params.min_max_luminance.y);
-                y_lum = luminance_to_perceived(dot(linear, vec3(0.2627, 0.678, 0.0593)));
-            } else if params.transfer_function == 2u {
-                let mn = params.min_max_luminance.x;
-                let mx = params.min_max_luminance.y;
-                let linear = (c - vec3(mn / 80.0)) / vec3((mx - mn) / 80.0);
-                y_lum = luminance_to_perceived(dot(linear, vec3(0.2126, 0.7152, 0.0722)));
-            } else if params.transfer_function == 3u {
-                // Horizon's float frame (not AMD's): light in vanilla's gamma, 1 at paper white.
-                // As AMD's HDR inputs, linear light over the display's peak (in paper whites),
-                // perceived; light past the peak, which the tone curve eases into it, is the
-                // top, so the 8-bit luma doesn't spill into its neighbour's bits.
-                let linear = pow(max(c, vec3(0.0)), vec3(2.2)) / params.min_max_luminance.y;
-                y_lum = min(luminance_to_perceived(dot(linear, vec3(0.2126, 0.7152, 0.0722))), 1.0);
+            if params.color_scale == 1u {
+                y_lum = luma_of(textureLoad(input_color, pos, 0).rgb);
+            } else {
+                // Half size (Horizon's light frame generation): the mean of the 2x2 display
+                // pixels' luma, inside the display.
+                let edge = vec2<i32>(textureDimensions(input_color)) - 1;
+                for (var j = 0; j < 2; j++) {
+                    for (var i = 0; i < 2; i++) {
+                        let q = min(pos * 2 + vec2(i, j), edge);
+                        y_lum += 0.25 * luma_of(textureLoad(input_color, q, 0).rgb);
+                    }
+                }
             }
             textureStore(luma_out, pos, vec4(f32(u32(y_lum * 255.0)), 0.0, 0.0, 0.0));
         }
     }
+}
+
+// The perceived luma of one pixel, 0..=1, by the input's transfer function.
+fn luma_of(c: vec3<f32>) -> f32 {
+    var y_lum = 0.0;
+    if params.transfer_function == 0u {
+        y_lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    } else if params.transfer_function == 1u {
+        let linear = linear_from_pq(c) * (10000.0 / params.min_max_luminance.y);
+        y_lum = luminance_to_perceived(dot(linear, vec3(0.2627, 0.678, 0.0593)));
+    } else if params.transfer_function == 2u {
+        let mn = params.min_max_luminance.x;
+        let mx = params.min_max_luminance.y;
+        let linear = (c - vec3(mn / 80.0)) / vec3((mx - mn) / 80.0);
+        y_lum = luminance_to_perceived(dot(linear, vec3(0.2126, 0.7152, 0.0722)));
+    } else if params.transfer_function == 3u {
+        // Horizon's float frame (not AMD's): light in vanilla's gamma, 1 at paper white.
+        // As AMD's HDR inputs, linear light over the display's peak (in paper whites),
+        // perceived; light past the peak, which the tone curve eases into it, is the
+        // top, so the 8-bit luma doesn't spill into its neighbour's bits.
+        let linear = pow(max(c, vec3(0.0)), vec3(2.2)) / params.min_max_luminance.y;
+        y_lum = min(luminance_to_perceived(dot(linear, vec3(0.2126, 0.7152, 0.0722))), 1.0);
+    }
+    return y_lum;
 }
 
 // ffx_opticalflow_compute_luminance_pyramid.h: SPD's average of 2x2, a level per pass.

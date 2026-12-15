@@ -893,11 +893,10 @@ impl Launcher {
                 "information-circle",
                 pal.warn,
                 native_mods::fit::didnt_build_headline(mod_id).into(),
-                if stop.is_some() {
-                    native_mods::fit::did_not_build_pending(mod_id)
-                } else {
-                    native_mods::fit::did_not_build_last(mod_id)
-                },
+                native_mods::reason_text(native_mods::Reason::DidNotBuild {
+                    name: mod_id,
+                    pending: stop.is_some(),
+                }),
             )
         } else if state == State::UpToDate {
             (
@@ -906,31 +905,38 @@ impl Launcher {
                 tr("Nothing to build").into(),
                 tr("Your game already has this mod.").to_string(),
             )
+        } else if matches!(route, Route::Prebuilt) && routes.unavailable.is_some() {
+            (
+                "information-circle",
+                pal.warn,
+                tr("Needs attention").into(),
+                native_mods::reason_text(native_mods::Reason::Sdk(
+                    routes.unavailable.as_ref().expect("checked above"),
+                )),
+            )
         } else {
             match route {
-                Route::Invalid { reason } => ("information-circle", pal.warn, tr("Needs attention").into(), reason.clone()),
+                Route::Invalid { .. } => ("information-circle", pal.warn, tr("Needs attention").into(), native_mods::reason_text(native_mods::Reason::Route(route, false))),
                 Route::Prebuilt => (
                     "flash",
                     pal.accent,
                     tr("Needs no build by itself").into(),
-                    tr("This mod uses the game as it ships, so Horizon can start without building when every enabled mod is like this.").to_string(),
+                    native_mods::reason_text(native_mods::Reason::Route(route, false)),
                 ),
                 // Made for another build: it fits this one, and the build compiles it as usual.
-                Route::Fits { line } => ("tick-02", pal.success, tr("Fits this game").into(), line.clone()),
+                Route::Fits { .. } => ("tick-02", pal.success, tr("Fits this game").into(), native_mods::reason_text(native_mods::Reason::Route(route, false))),
                 // It stays installed; the build leaves it out and says so.
                 Route::Unfit {
                     headline,
-                    line,
-                    actions,
-                    pending_actions,
+                    ..
                 } => (
                     "information-circle",
                     pal.warn,
                     headline.clone().into(),
-                    match stop.filter(|stake| stake.mods.iter().any(|id| id == mod_id)) {
-                        Some(_) => format!("{line}\n{pending_actions}"),
-                        None => format!("{line}\n{actions}"),
-                    },
+                    native_mods::reason_text(native_mods::Reason::Route(
+                        route,
+                        stop.is_some_and(|stake| stake.mods.iter().any(|id| id == mod_id)),
+                    )),
                 ),
             }
         };

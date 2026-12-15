@@ -178,6 +178,7 @@ impl Game<'_> {
         ui.minecart_improvements = minecart_improvements;
         ui.languages = lang::available(&[&self.pack.source]);
         self.refresh_pack_lists();
+        self.refresh_bedrock_hud_settings();
     }
     /// While the resource pack screen is open, `resourcepacks/` is looked at once a second
     /// and the list found again when its packs changed (`PackSelectionScreen.tick`'s
@@ -387,7 +388,7 @@ impl Game<'_> {
             .shortcut(&self.gui.atlas, shortcut, &mut self.clipboard)
     }
     pub(super) fn options_scroll(&mut self, amount: f32) -> Result<()> {
-        if self.pad_stick_scroll() {
+        if self.pad_stick_scroll() || self.is_touch_scrolling() {
             let size = self.gui_size();
             self.ui
                 .options
@@ -415,6 +416,25 @@ impl Game<'_> {
     pub(super) fn options_waiting_for_key(&self) -> bool {
         self.ui.options.selected_key.is_some()
     }
+    /// Text typed on the Options screen. While a key waits for its binding, one letter or digit
+    /// is that key: a phone's keyboard sends text, not key events.
+    pub(super) fn options_type(&mut self, text: &str) {
+        if self.options_waiting_for_key() {
+            let mut chars = text.chars();
+            if let (Some(c), None) = (chars.next(), chars.next())
+                && c.is_ascii_alphanumeric()
+                && let Some(key) = horizon_client::keybinds::key_code(&format!(
+                    "key.keyboard.{}",
+                    c.to_ascii_lowercase()
+                ))
+                && let Err(error) = self.options_key(key, None)
+            {
+                log::warn!("Horizon: binding the typed key {c}: {error}");
+            }
+            return;
+        }
+        self.ui.options.type_text(&self.gui.atlas, text);
+    }
     pub(super) fn options_bind_mouse(&mut self, button: MouseButton) -> Result<()> {
         self.ui.options.modifiers = self.modifiers().bits;
         let events = self.ui.options.bind_mouse(&mut self.settings, button);
@@ -440,6 +460,7 @@ impl Game<'_> {
                     self.apply_settings();
                     self.switch_mods();
                     self.sync_native_switches();
+                    self.sync_bedrock_hud_settings();
                     self.sync_pregen_option();
                     self.sync_agent_control();
                     self.ui.options.agent_status = self.agent_status_lines();
@@ -516,10 +537,17 @@ impl Game<'_> {
                 // Horizon's own Add button: the screen picked a hit, the game
                 // owns the folder it lands in.
                 Event::DownloadPack(i) => {
-                    let dir = super::packs::packs_dir();
                     if let Some(screen) = &mut self.ui.options.pack_screen
                         && let Some(browser) = &mut screen.browser
                     {
+                        let dir = match browser.project_type {
+                            horizon_client::pack_browser::ProjectType::Shader => {
+                                Self::shader_packs_dir()
+                            }
+                            horizon_client::pack_browser::ProjectType::ResourcePack => {
+                                super::packs::packs_dir()
+                            }
+                        };
                         browser.download(i, &dir, horizon_core::VANILLA_VERSION);
                     }
                 }
@@ -666,6 +694,7 @@ impl Game<'_> {
             self.settings.horizon.save(dir);
         }
         self.hold_fullbright();
+        let cap = self.active_shader_scale_cap();
         let s = &self.settings;
         if let Some(r) = self.renderer.as_mut() {
             r.set_msaa4x(s.horizon.msaa4x);
@@ -683,7 +712,8 @@ impl Game<'_> {
             if !s.horizon.dynamic_resolution {
                 self.dynamic_resolution.reset();
             }
-            let scale = super::frame_autotune::world_scale(&s.horizon, &self.dynamic_resolution);
+            let scale =
+                super::frame_autotune::world_scale(&s.horizon, &self.dynamic_resolution, cap);
             super::frame_autotune::apply_world_post(r, &s.horizon, scale);
             r.set_frame_generation(
                 s.horizon.frame_generation != horizon_client::graphics::FrameGeneration::Off,
@@ -847,6 +877,10 @@ impl Game<'_> {
             .settings
             .horizon
             .battery_limit(limit, self.title.is_none(), self.focused);
+        let limit = horizon_system::resources::thermal_frame_limit(
+            self.settings.horizon.thermal_fps,
+            limit,
+        );
         let limit = if self.title.is_some() && super::graphics_tuning::running() {
             limit.min(8)
         } else {
@@ -916,12 +950,11 @@ impl Game<'_> {
     }
 }
 
-/// Fullbright is held off on another's server, where it would light what the server shows
-/// dark: a connection without this window's integrated server, as a multiplayer server
-/// or a LAN guest has. Single player, a LAN host and Replay Studio keep it.
+/// Whether fullbright is held off. As in Armorizon it never is: the player's switch lights
+/// single player, a LAN host, Replay Studio and another's server alike.
 /// `connection`: none, or whether it plays on this window's integrated server.
-fn fullbright_held(connection: Option<bool>, studio: bool) -> bool {
-    connection == Some(false) && !studio
+fn fullbright_held(_connection: Option<bool>, _studio: bool) -> bool {
+    false
 }
 
 /// The named device can be a connected pad that has not driven the game yet.
@@ -1095,14 +1128,11 @@ mod fullbright_tests {
     use super::fullbright_held;
 
     #[test]
-    fn fullbright_is_held_only_on_another_servers_world() {
-        // The title screen, with no connection.
+    fn fullbright_is_never_held_off() {
+        // The title screen, single player or a LAN host, another's server, Replay Studio.
         assert!(!fullbright_held(None, false));
-        // Single player and a LAN host play their own save; so does a splitscreen seat in P1's.
         assert!(!fullbright_held(Some(true), false));
-        // A multiplayer server, or another player's world opened to LAN.
-        assert!(fullbright_held(Some(false), false));
-        // Replay Studio plays a recording, not a server.
+        assert!(!fullbright_held(Some(false), false));
         assert!(!fullbright_held(Some(false), true));
     }
 }

@@ -24,6 +24,8 @@ const BUCKET_SHIFT: i32 = 3;
 struct Held {
     len: u8,
     sections: [Section; 4],
+    id: u32,
+    tickets: [Option<Section>; 4],
 }
 
 #[derive(Clone, Default)]
@@ -35,6 +37,8 @@ struct Sections {
     held: Vec<Held>,
     /// Each section some villager holds, with how many hold it, by bucket.
     buckets: FxHashMap<Section, Vec<(Section, u32)>>,
+    tickets: FxHashMap<Section, usize>,
+    tickets_by_id: FxHashMap<(u32, Section), usize>,
 }
 
 /// The villagers' sections of one loop's snapshot, shared by its mobs.
@@ -48,6 +52,30 @@ fn bucket(s: Section) -> Section {
 }
 
 impl Sections {
+    fn change_tickets(&mut self, held: &Held, add: bool) {
+        for p in held.tickets.into_iter().flatten() {
+            if add {
+                *self.tickets.entry(p).or_default() += 1;
+                *self.tickets_by_id.entry((held.id, p)).or_default() += 1;
+            } else {
+                let n = self.tickets.get_mut(&p).expect("ticket count");
+                *n -= 1;
+                if *n == 0 {
+                    self.tickets.remove(&p);
+                }
+                let key = (held.id, p);
+                let n = self
+                    .tickets_by_id
+                    .get_mut(&key)
+                    .expect("owner ticket count");
+                *n -= 1;
+                if *n == 0 {
+                    self.tickets_by_id.remove(&key);
+                }
+            }
+        }
+    }
+
     fn add(&mut self, s: Section) {
         let list = self.buckets.entry(bucket(s)).or_default();
         match list.iter_mut().find(|(v, _)| *v == s) {
@@ -75,12 +103,15 @@ impl Sections {
             self.held.resize(slot + 1, Held::default());
         }
         let old = std::mem::take(&mut self.held[slot]);
+        self.change_tickets(&old, false);
         for &s in &old.sections[..usize::from(old.len)] {
             self.remove(s);
         }
         let Some(o) = w.others.get(slot) else { return };
         let mut now = Held::default();
         if o.alive && o.species == Species::Villager {
+            now.id = o.id;
+            now.tickets = [o.job, o.bed, o.potential_job, o.meeting];
             for p in [o.job, o.bed, o.potential_job, o.meeting]
                 .into_iter()
                 .flatten()
@@ -94,6 +125,7 @@ impl Sections {
                 }
             }
         }
+        self.change_tickets(&now, true);
         for &s in &now.sections[..usize::from(now.len)] {
             self.add(s);
         }
@@ -106,6 +138,8 @@ impl Sections {
             self.dirty.clear();
             self.held.clear();
             self.buckets.clear();
+            self.tickets.clear();
+            self.tickets_by_id.clear();
             self.held.resize(w.others.len(), Held::default());
             match w.others_villagers {
                 Some(slots) => {
@@ -171,6 +205,21 @@ impl VillageIndex {
             Arc::make_mut(&mut state).sync(w);
         }
         Arc::clone(&state)
+    }
+
+    /// Snapshot of ticket counts, synchronized with the current mob turn.
+    pub(super) fn ticket_counts(&self, w: &MobWorld) -> TicketCounts {
+        TicketCounts(self.at(w))
+    }
+}
+
+/// Ticket counts include every memory, even when several point to the same site.
+pub(super) struct TicketCounts(Arc<Sections>);
+
+impl TicketCounts {
+    pub(super) fn others_at(&self, id: u32, pos: Section) -> usize {
+        self.0.tickets.get(&pos).copied().unwrap_or(0)
+            - self.0.tickets_by_id.get(&(id, pos)).copied().unwrap_or(0)
     }
 }
 

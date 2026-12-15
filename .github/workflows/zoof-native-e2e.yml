@@ -1,0 +1,105 @@
+name: zoof native e2e
+# What Zoof Launcher does to play a Horizon instance with a native mod, end to end on a hosted runner, without the
+# window: take a published release (game, prepared resources, SDK, source), put a native mod with mixins (skins_3d)
+# in a game folder, seed horizon-mixins from the mod mirror as the launcher does, and run horizon-native-build.
+# Run by pushing to the branch native-e2e (RELEASE below names the release to check).
+on:
+  workflow_dispatch:
+  push:
+    branches: [native-e2e]
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: nightly-2026-12-03-c5a34fd
+  MIRROR: https://horizon-mirror.nikitagrimm.de
+  MOD_FILE: skins_3d-2.0.1.hmod
+  MOD_SHA256: a0248c381a0e5f803aa5f4e85152ed8813a7e049699b066506a569e93db1b695
+  MIXINS_SHA256: 4f3ec9d24deaa626840cdd09eb821a5173f93a299fbaaf0b26408999cbe92d81
+
+jobs:
+  linux:
+    name: native mod build (linux)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Read Rust version
+        id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      - name: The launcher library's headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-dev \
+            libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libssl-dev libx11-dev \
+            libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libx11-xcb-dev pkg-config clang
+      - name: horizon-native-build from this branch
+        run: cargo build --release --locked --manifest-path launcher/Cargo.toml --bin horizon-native-build
+      - name: The release, checked against its SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/rel" && cd "$RUNNER_TEMP/rel"
+          base="https://github.com/${{ github.repository }}/releases/download/$RELEASE"
+          for f in SHA256SUMS horizon-linux-x86_64.tar.gz horizon-sdk-linux-x86_64.tar.gz horizon-source.tar.gz; do
+            curl -fsSL --retry 3 -o "$f" "$base/$f"
+          done
+          grep -E ' (horizon-linux-x86_64|horizon-sdk-linux-x86_64|horizon-source)\.tar\.gz$' SHA256SUMS | sha256sum -c -
+          tar -xzf horizon-linux-x86_64.tar.gz
+          tar -xzf horizon-sdk-linux-x86_64.tar.gz
+          ls horizon-linux-x86_64 | head -20
+          head -c 400 prebuilt/horizon-prebuilt.json; echo
+      - name: Minecraft 26.3 from Mojang (pinned by research-lock.json)
+        run: python3 tools/zoof/fetch_minecraft.py "$RUNNER_TEMP/minecraft"
+      - name: Prepare the resources with the release's horizon-prepare
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/rel/horizon-linux-x86_64/horizon-prepare" --prepare --java-home "$JAVA_HOME" \
+            --minecraft-dir "$RUNNER_TEMP/minecraft" --server-jar "$RUNNER_TEMP/minecraft/server.jar" \
+            --output "$RUNNER_TEMP/resources" --complete
+          ls "$RUNNER_TEMP/resources" | head
+      - name: A game folder with skins_3d turned on
+        run: |
+          set -euo pipefail
+          home="$RUNNER_TEMP/home"
+          mkdir -p "$home/horizon-native-mods"
+          curl -fsSL --retry 3 -o "$home/horizon-native-mods/$MOD_FILE" "$MIRROR/mods/files/$MOD_FILE"
+          echo "$MOD_SHA256  $home/horizon-native-mods/$MOD_FILE" | sha256sum -c -
+          printf 'mod.skins_3d:true\n' > "$home/horizon-mods.txt"
+      - name: horizon-mixins from the mod mirror, where the launcher puts it
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/mixins.tar.gz" "$MIRROR/Horizon-Mixins-Linux-x64.tar.gz"
+          echo "$MIXINS_SHA256  $RUNNER_TEMP/mixins.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/work"
+          tar -xzf "$RUNNER_TEMP/mixins.tar.gz" -C "$RUNNER_TEMP/work"
+          find "$RUNNER_TEMP/work" -type f
+      - name: horizon-native-build
+        run: |
+          set -euo pipefail
+          rel="$RUNNER_TEMP/rel"
+          launcher/target/release/horizon-native-build --build "$rel/horizon-linux-x86_64" \
+            --resources "$RUNNER_TEMP/resources" --sdk "$rel/prebuilt" --source "$rel/horizon-source.tar.gz" \
+            --home "$RUNNER_TEMP/home" --work "$RUNNER_TEMP/work" | tee "$RUNNER_TEMP/build.jsonl"
+          last=$(tail -1 "$RUNNER_TEMP/build.jsonl")
+          echo "last: $last"
+          echo "$last" | grep -q '"built"'
+      - name: The build log
+        if: always()
+        run: |
+          find "$RUNNER_TEMP/work" -maxdepth 3 -name build.log -exec tail -200 {} \; || true
+      - name: The built game holds horizon-client
+        run: |
+          set -euo pipefail
+          built=$(tail -1 "$RUNNER_TEMP/build.jsonl" | sed -E 's/.*"built" *: *"([^"]*)".*/\1/')
+          ls -la "$built" | head -20
+          test -x "$built/horizon-client"

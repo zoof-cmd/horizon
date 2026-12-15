@@ -133,6 +133,8 @@ address. The script then checks, from both sides, what a guest's game used to ge
              into a result slot, and down over a result takes it. The server has each.
 - sleep:     at night the guest lies down in its own bed (not the host); alone it stays night, it
              gets up with Escape, and once the host sleeps too the night ends and both wake.
+- sleep-dimension: with the guest in the Nether, the host sleeping alone in the Overworld ends the
+             night there: a level counts only its own players (ServerLevel.updateSleepingPlayerList).
 - bed-occupied: the bed the host sleeps in is occupied and the guest cannot lie down in it; it is
              free again after Escape, death, the bed broken and the sleeper leaving the game.
 - sleep-reload: a villager asleep in its bed is still asleep there, its bed
@@ -394,7 +396,7 @@ GUEST_NAME = 'Guest'
 CHECKS = ['tab', 'self', 'armour', 'nametags', 'walls', 'placement', 'chest', 'menu-transfer', 'crafting', 'spawned', 'sign', 'damage', 'mobs', 'hazards', 'pvp', 'deaths',
           'flow-push', 'bubble-column', 'arrows', 'projectile-vehicles', 'flame-arrows', 'kills', 'looting', 'leave', 'hurt', 'looks', 'leads', 'entity-tags', 'respawn', 'containers', 'names', 'feedback', 'titles', 'chat', 'styles',
           'commands', 'recipes', 'machines', 'brewing', 'loom', 'stonecutter', 'grindstone', 'anvil', 'smithing',
-          'enchanting', 'beacon', 'crafter', 'lectern', 'cartography', 'trials', 'clicks', 'shift-double-click', 'recipe-shift', 'shift-drag', 'modifier-release', 'wheel', 'sleep', 'sleep-villager', 'bed-occupied', 'sleep-reload', 'predict', 'push',
+          'enchanting', 'beacon', 'crafter', 'lectern', 'cartography', 'trials', 'clicks', 'shift-double-click', 'recipe-shift', 'shift-drag', 'modifier-release', 'wheel', 'sleep', 'sleep-dimension', 'sleep-villager', 'bed-occupied', 'sleep-reload', 'predict', 'push',
           'piston-push', 'piston-entities', 'piston-slime', 'piston-slide', 'eat', 'eat-on-block', 'cauldron', 'eating', 'xp', 'objects', 'projectiles', 'thrown', 'sparks', 'hud', 'sidebar', 'border', 'particles',
           'worn', 'blast', 'blast-projectiles', 'barter', 'piglin_offspring', 'deflect', 'fireball', 'light', 'time', 'swings', 'cracks', 'plates', 'plate-projectiles', 'effects',
           'portals', 'distance', 'growth', 'doors', 'flight', 'ladder', 'boats', 'boat_ice_reboard', 'boat_shoved', 'minecarts', 'frames', 'hands',
@@ -4075,6 +4077,40 @@ def check_sleep(host, guest, out):
     return detail
 
 
+def check_sleep_dimension(host, guest, out):
+    for g in (host, guest):
+        g('command', command='gamemode survival')
+    gx, gy, gz = pos_of(guest)
+    x, z = int(gx // 1), int(gz // 1)
+    there = into_level(guest, NETHER, x, 100, z)
+    host('command', command='time set midnight')
+    hx, hy, hz = (int(v // 1) for v in pos_of(host))
+    host_bed = bed_at(host, (hx, hy, hz + 2))
+    try:
+        host.wait(10)
+        host.raw('interact', *host_bed)
+        host.wait(5)
+        asleep = host('state').get('sleeping')
+        host.shot(out, 'sleep-dimension-host')
+        host.wait(130)
+        after = {'host': host('state').get('sleeping'), 'time': host('state')['time']['time_of_day'],
+                 'dims': dims(host, guest)}
+        host.shot(out, 'sleep-dimension-morning')
+    finally:
+        host('command', command=f'fill {host_bed[0] - 1} {host_bed[1]} {host_bed[2]} '
+                                f'{host_bed[0]} {host_bed[1]} {host_bed[2]} minecraft:air')
+        host('command', command='time set day')
+        guest('command', command=f'execute in {OVERWORLD} run tp @s {gx} {gy} {gz}')
+        wait_dimension(guest, OVERWORLD, 400)
+    detail = {'there': there.get('dimension'), 'asleep': asleep, 'after': after}
+    assert there.get('dimension') == NETHER, f'the guest did not reach the Nether: {detail}'
+    assert asleep == host_bed, f'the host is not in its bed: {detail}'
+    assert after['dims'] == (OVERWORLD, NETHER), f'host, guest moved: {detail}'
+    assert after['host'] is None and after['time'] < 1000, \
+        f'the guest in the Nether kept the Overworld night: {detail}'
+    return detail
+
+
 def check_sleep_villager(host, guest, out):
     """AbstractBedBlock.kickVillagerOutOfBed: using a bed a villager sleeps in wakes the villager and
     leaves the player up; the next use lies down. The sleeper's own body is drawn in its bed, in first
@@ -7317,7 +7353,8 @@ CHECK_FNS = {'tab': check_tab, 'self': check_self, 'armour': check_armour,
              'placement': check_placement,
              'effects': check_effects, 'portals': check_portals, 'distance': check_distance,
              'clicks': check_clicks, 'shift-double-click': check_shift_double_click, 'recipe-shift': check_recipe_shift,
-             'shift-drag': check_shift_drag, 'wheel': check_wheel, 'sleep': check_sleep, 'sleep-villager': check_sleep_villager,
+             'shift-drag': check_shift_drag, 'wheel': check_wheel, 'sleep': check_sleep, 'sleep-dimension': check_sleep_dimension,
+             'sleep-villager': check_sleep_villager,
              'modifier-release': check_modifier_release,
              'bed-occupied': check_bed_occupied, 'sleep-reload': check_sleep_reload,
              'push': check_push, 'piston-push': check_piston_push, 'piston-entities': check_piston_entities,

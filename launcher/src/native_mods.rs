@@ -41,9 +41,11 @@ mod picker;
 mod prebuilt;
 pub mod prepare_first;
 pub mod sdk_cache;
+// Zoof Launcher: builds for another launcher (horizon-native-build).
+pub mod headless;
 
 pub use isolate::{LeftOut, Why};
-pub use picker::{Route, Routes};
+pub use picker::{reason_text, Reason, Route, Routes};
 pub use prebuilt::{compiling as compiling_mod, Refusal};
 pub use registry_inventory::Inventory as RegistryInventory;
 
@@ -60,6 +62,16 @@ pub const MIXINS_REV: &str = horizon_platform::mod_package::mixins_tool::REV;
 /// pinned source and never looks for the prebuilt one, so CI keeps that path proven.
 pub fn mixins_from_source(on: bool) {
     mixins_patch::FROM_SOURCE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Set by `horizon-native-build` (Zoof Launcher): mods made for another Horizon revision are tried
+/// on a developer version too. Its releases are a fork's commits, which no published mod pins.
+pub(crate) static TRY_OTHER_PINS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `horizon-native-build`: a developer version builds mods made for other revisions as a release
+/// builds the ones that fit it, the compile being the final check, instead of refusing them.
+pub fn try_other_pins(on: bool) {
+    TRY_OTHER_PINS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Native mods use the SDK's optimized compilation settings.
@@ -1607,7 +1619,7 @@ fn tool(rust: &Toolchain, rev: &str, progress: &impl Fn(Step)) -> Result<PathBuf
         let mut cmd = rust.command(&rust.cargo());
         rust_toolchain::low_priority(&mut cmd);
         rust.configure_cargo(&mut cmd);
-        cmd.args(["install", "--locked", "--path"])
+        cmd.args(["install", "--locked", "--force", "--path"])
             .arg(top.join("crates/horizon-mixins-cli"))
             .arg("--root")
             .arg(&dir);
@@ -1692,6 +1704,32 @@ fn source(revision: &str) -> Result<PathBuf, String> {
 /// [`check_cancelled`]; internals sync, outside a build, never stops).
 fn source_until(revision: &str, stop: &dyn Fn() -> Result<(), String>) -> Result<PathBuf, String> {
     let dir = root().join("source").join(revision);
+    // A source the caller provided ([`headless::seed_source`]) for a commit no signed releases
+    // list pins — a fork's. Its folder names the archive it came from and the revision, and is
+    // used for that revision alone; anything else goes to the list.
+    let local = fs::read_to_string(dir.join(PIN))
+        .ok()
+        .filter(|pin| pin.starts_with("local:"));
+    if local.is_some() {
+        let claim = fs::read_to_string(dir.join(headless::LOCAL_SOURCE))
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let claimed = fs::read_to_string(dir.join(".horizon-revision")).unwrap_or_default();
+        if claimed.trim() != revision {
+            return Err(format!(
+                "The source provided for {revision} is a source of {}, so it is not used.",
+                claimed.trim()
+            ));
+        }
+        if claim.is_empty() {
+            return Err(format!(
+                "The source provided for {revision} names no archive, so it is not used."
+            ));
+        }
+        crate::storage::mark_used(&dir).map_err(cache_error)?;
+        return Ok(dir);
+    }
     let key = format!("horizon@{revision}");
     let pin = source_pin(revision)?;
     if made_under(&dir, &pin) {
@@ -2393,16 +2431,29 @@ fn pipeline(
     let sdk_base = sdk_cache::reader();
     // A developer install's checkout has no published surface to test against: its mods are
     // made for it exactly. Any other build tests each mod made for another build (SDK design §10).
+    let mut fitted: Vec<String> = Vec::new();
     let sdk = if developer {
         if let Some(list) = mismatch(&mods, &revision) {
-            return Err(mismatch_error(&list).into());
+            if !TRY_OTHER_PINS.load(Ordering::Relaxed) {
+                return Err(mismatch_error(&list).into());
+            }
+            // No signed surface to judge them by: each is tried, and one that doesn't compile is
+            // switched off like a release's fitting mod that doesn't (`blame` below).
+            append_log(&trf(
+                "Made for other Horizon versions, tried on this one: {list}",
+                &[("list", &list)],
+            ))?;
+            fitted.extend(
+                mods.iter()
+                    .filter(|b| b.native().horizon != revision)
+                    .map(|b| b.manifest.id.clone()),
+            );
         }
         None
     } else {
         check_cancelled()?;
         Some(sdk_cache::index(&sdk_base, &revision).map_err(refused_unless_stopped)?)
     };
-    let mut fitted: Vec<String> = Vec::new();
     if let Some(sdk) = &sdk {
         progress(Step::Checking(projects.len()));
         let verdicts = judge_all(&projects, sdk, &sdk_base).map_err(|r| r.to_string())?;

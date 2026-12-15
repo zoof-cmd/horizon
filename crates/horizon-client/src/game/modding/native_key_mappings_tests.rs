@@ -91,6 +91,17 @@ fn a_control_socket_key_counts_as_a_window_key() {
         assert!(!click(game, "zoom"));
         assert_eq!(heard(), ["key.keyboard.z Press", "key.keyboard.z Release"]);
 
+        // A touch key button is a key for mods too (touch builds only: `touch_actions` is theirs).
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            game.touch_actions(vec![("keyboard:Z".to_owned(), true)]);
+            assert!(down(game, "zoom"));
+            game.touch_actions(vec![("keyboard:Z".to_owned(), false)]);
+            assert!(!down(game, "zoom"));
+            assert!(click(game, "zoom"));
+            assert_eq!(heard(), ["key.keyboard.z Press", "key.keyboard.z Release"]);
+        }
+
         // Held with two repeats: three clicks.
         line(game, "key z down");
         line(game, "key z repeat");

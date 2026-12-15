@@ -415,6 +415,7 @@ pub fn capture(n: &Names) -> Vec<Field> {
         ],
         wall_ms_total: 500.0,
         cpu_ms_total: 460.0,
+        wall_distributions: Vec::new(),
     }));
     f.push(stop(SERVER, 10.0));
     f

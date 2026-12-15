@@ -166,8 +166,11 @@ impl ModuleCache {
         engine: &Engine,
         bytes: &[u8],
     ) -> wasmtime::Result<(Module, Source)> {
+        // Android has no compiler child: `current_exe()` there is `app_process64`, which ignores
+        // `--compile-wasm-module`, so it compiles in this process.
+        // ponytail: no compile-time limit there; a child-less budget needs a watchdog thread.
         #[cfg(unix)]
-        let child = if cfg!(test) {
+        let child = if cfg!(test) || cfg!(target_os = "android") {
             None
         } else {
             Some((

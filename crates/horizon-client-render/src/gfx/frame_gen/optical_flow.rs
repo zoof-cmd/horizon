@@ -34,7 +34,11 @@
 //! scene change and no motion, and rewrite them.
 //!
 //! The vectors point from a block of this frame to where it was in the previous one, in
-//! display pixels: content moving right by 4 pixels gives (-4, 0).
+//! the flow's pixels: content moving right by 4 pixels gives (-4, 0).
+//!
+//! Horizon's light frame generation runs it at half the display's size on a side (`half`):
+//! the luma is the mean of 2x2 display pixels, a quarter of the work in every pass, and the
+//! vectors are in half-size pixels, one per 16 display pixels.
 
 /// The size in pixels of the square blocks the flow has one vector for.
 pub const BLOCK_SIZE: u32 = 8;
@@ -53,6 +57,9 @@ struct Params {
     frame_index: u32,
     transfer_function: u32,
     min_max_luminance: [f32; 2],
+    /// Display pixels per luma pixel on a side: 1, or 2 at half size.
+    color_scale: u32,
+    _pad: [u32; 3],
 }
 
 struct Pipelines {
@@ -77,7 +84,9 @@ struct Frame {
 }
 
 pub struct OpticalFlow {
+    /// The luma's size: the display's, or half of it.
     display: [u32; 2],
+    color_scale: u32,
     pipelines: Pipelines,
     /// One per level, the level's constants (the passes outside the search use level 0's).
     params: Vec<wgpu::Buffer>,
@@ -164,8 +173,10 @@ fn whole(b: &wgpu::Buffer) -> wgpu::BindingResource<'_> {
 }
 
 impl OpticalFlow {
-    /// For frames of `display` size.
-    pub fn new(device: &wgpu::Device, display: [u32; 2]) -> Self {
+    /// For frames of `display` size; `half`: the flow at half that size on a side.
+    pub fn new(device: &wgpu::Device, display: [u32; 2], half: bool) -> Self {
+        let color_scale = if half { 2 } else { 1 };
+        let display = display.map(|v| v.div_ceil(color_scale).max(1));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Optical flow"),
             source: wgpu::ShaderSource::Wgsl(include_str!("optical_flow.wgsl").into()),
@@ -322,6 +333,7 @@ impl OpticalFlow {
         );
         Self {
             display,
+            color_scale,
             pipelines,
             params,
             frames,
@@ -375,6 +387,8 @@ impl OpticalFlow {
                 frame_index: self.frame_index,
                 transfer_function: if peak.is_some() { 3 } else { 0 },
                 min_max_luminance: [0.0, peak.unwrap_or(1.0)],
+                color_scale: self.color_scale,
+                _pad: [0; 3],
             };
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&params));
         }
@@ -457,8 +471,13 @@ impl OpticalFlow {
         self.resource_frame = (self.resource_frame + 1) % 16;
     }
 
-    /// This frame's vectors, one per `BLOCK_SIZE` block: `Rg32Sint`, the display size
-    /// over `BLOCK_SIZE` rounded up,
+    /// The size the flow runs at, in its pixels: the display's, or half of it.
+    pub fn size(&self) -> [u32; 2] {
+        self.display
+    }
+
+    /// This frame's vectors, one per `BLOCK_SIZE` block: `Rg32Sint`, `size()` over
+    /// `BLOCK_SIZE` rounded up,
     /// holding the values FSR's `R16G16_SINT` optical flow vector texture holds.
     pub fn vectors(&self) -> &wgpu::TextureView {
         &self.vectors
@@ -664,7 +683,7 @@ pub(super) mod tests {
         // Scene changes are told by the luma's histogram: a much darker frame.
         let dark: Vec<u8> = pattern(size, 2, [0, 0]).iter().map(|v| v / 5).collect();
         let other = upload(&device, &queue, size, &dark);
-        let mut flow = OpticalFlow::new(&device, size);
+        let mut flow = OpticalFlow::new(&device, size, false);
         // The first 6 frames after a reset are scene changes.
         run(&device, &queue, &mut flow, &still, true);
         for _ in 0..6 {
@@ -707,7 +726,7 @@ pub(super) mod tests {
             .flat_map(|_| [0, 0, 0, 255])
             .collect();
         let dark = upload(&device, &queue, size, &dark_pixels);
-        let mut flow = OpticalFlow::new(&device, size);
+        let mut flow = OpticalFlow::new(&device, size, false);
         run(&device, &queue, &mut flow, &bright, true);
         for _ in 0..6 {
             run(&device, &queue, &mut flow, &bright, false);

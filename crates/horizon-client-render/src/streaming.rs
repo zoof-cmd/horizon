@@ -61,6 +61,9 @@ impl ProtoSnapshot<'_> {
 /// whose eight neighbours are decorated into a final column. Implementations
 /// must be thread-safe; each worker of the shared pool
 /// (`horizon_threads::jobs`) keeps one `Worker` per streamer.
+#[derive(Debug, Clone, Copy)]
+pub struct LoadError;
+
 pub trait ChunkGenerator: Send + Sync + 'static {
     type Worker: Send + 'static;
     fn worker(&self) -> Self::Worker;
@@ -92,6 +95,31 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     /// A previously saved final chunk, bypassing generation.
     fn load(&self, _x: i32, _z: i32) -> Option<Chunk> {
         None
+    }
+    fn try_load(&self, x: i32, z: i32) -> Result<Option<Chunk>, LoadError> {
+        Ok(self.load(x, z))
+    }
+    /// Load a final chunk or prepare its proto in one operation.
+    fn load_or_proto(&self, worker: &mut Self::Worker, x: i32, z: i32) -> Result<Chunk, Proto> {
+        match self.load(x, z) {
+            Some(chunk) => Ok(chunk),
+            None => Err(self.proto(worker, x, z)),
+        }
+    }
+    fn try_load_or_proto(
+        &self,
+        worker: &mut Self::Worker,
+        x: i32,
+        z: i32,
+    ) -> Result<Result<Chunk, Proto>, LoadError> {
+        Ok(match self.try_load(x, z)? {
+            Some(chunk) => Ok(chunk),
+            None => Err(self.proto(worker, x, z)),
+        })
+    }
+    /// Back up unreadable saved data before starting a fresh proto.
+    fn recover_proto(&self, worker: &mut Self::Worker, x: i32, z: i32) -> Proto {
+        self.proto(worker, x, z)
     }
     /// What a loaded chunk needs from the generator before the game uses it,
     /// on the worker that loaded it.
@@ -198,6 +226,8 @@ pub type LodDetail = ((i32, i32), Arc<[crate::lod::Column; 256]>);
 
 /// Independent, thread-owned far-terrain sampling state.
 pub trait LodSampler: Send {
+    /// Release reproducible caches on the owning worker after a memory-pressure signal.
+    fn trim_caches(&mut self) {}
     /// Independent sampling state; native detail generation stays with the owner.
     fn fork(&self) -> Option<Box<dyn LodSampler>> {
         None
@@ -310,6 +340,8 @@ struct MeshSettings {
 }
 enum Job {
     Generate(i32, i32),
+    RetryGenerate(i32, i32, u8),
+    RecoverGenerate(i32, i32),
     /// A region to decorate, with the final chunks in it (region index and
     /// the chunk as it is): their slots hold nothing until the worker makes
     /// their proto chunks.
@@ -334,6 +366,7 @@ pub struct FinalWrites {
 }
 pub enum Done {
     Generated(Chunk),
+    LoadFailed(i32, i32, u8),
     /// A proto chunk, and whether it was decorated (loaded so from the save).
     Proto(i32, i32, Proto, bool),
     /// A decorated region, the region indices of its final chunks and what
@@ -921,6 +954,8 @@ pub struct Streaming {
     /// a forced chunk's ring asks for them (the sweep drops the mark), so a
     /// generator that keeps failing is not asked every frame.
     failed: FxHashSet<(i32, i32)>,
+    retry_tick: u64,
+    load_retries: Vec<(u64, i32, i32, u8)>,
     generation_scan: GenerationScan,
     /// Proto chunks: `None` while checked out to a decoration or save job.
     protos: FxHashMap<(i32, i32), Option<Proto>>,
@@ -1373,7 +1408,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
         }
         let started = job_stats::enabled().then(|| {
             let kind = match &job.job {
-                Job::Generate(..) => 1,
+                Job::Generate(..) | Job::RetryGenerate(..) | Job::RecoverGenerate(..) => 1,
                 Job::Decorate(..) => 2,
                 Job::Finish(..) => 3,
                 Job::Light(..) => 4,
@@ -1390,7 +1425,9 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             (kind, cpu)
         });
         let _tag = horizon_threads::heap_tag(match &job.job {
-            Job::Generate(..) => "stream.generate",
+            Job::Generate(..) | Job::RetryGenerate(..) | Job::RecoverGenerate(..) => {
+                "stream.generate"
+            }
             Job::Decorate(..) => "stream.decorate",
             Job::Finish(..) => "stream.finish",
             Job::Light(..) => "stream.light",
@@ -1447,6 +1484,28 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
         self.generator.all_idle();
     }
 }
+fn run_generate<G: ChunkGenerator>(
+    generator: &G,
+    worker: &mut G::Worker,
+    x: i32,
+    z: i32,
+    attempt: u8,
+) -> Done {
+    match generator.try_load_or_proto(worker, x, z) {
+        Ok(Ok(chunk)) => {
+            generator.prepare_loaded(worker, &chunk);
+            Done::Generated(chunk)
+        }
+        Ok(Err(proto)) => {
+            let decorated = generator.is_decorated(&proto);
+            Done::Proto(x, z, proto, decorated)
+        }
+        Err(_) => Done::LoadFailed(x, z, attempt),
+    }
+}
+fn load_retry_ready(tick: u64, next_attempt: u8) -> u64 {
+    tick.saturating_add(u64::from(next_attempt) * 20)
+}
 impl<G: ChunkGenerator> Jobs<G> {
     fn run_job(&self, job: Job, local: &mut WorkerLocal<G::Worker>) -> Option<Done> {
         let (generator, shared, light) = (&self.generator, &self.shared, &self.light);
@@ -1456,17 +1515,17 @@ impl<G: ChunkGenerator> Jobs<G> {
             mesh_scratch,
         } = local;
         let done = match job {
-            Job::Generate(x, z) => match generator.load(x, z) {
-                Some(chunk) => {
-                    generator.prepare_loaded(&mut *worker, &chunk);
-                    Done::Generated(chunk)
-                }
-                None => {
-                    let proto = generator.proto(&mut *worker, x, z);
-                    let decorated = generator.is_decorated(&proto);
-                    Done::Proto(x, z, proto, decorated)
-                }
-            },
+            Job::Generate(x, z) | Job::RetryGenerate(x, z, 0) => {
+                return Some(run_generate(&*self.generator, worker, x, z, 0));
+            }
+            Job::RetryGenerate(x, z, attempt) => {
+                return Some(run_generate(&*self.generator, worker, x, z, attempt));
+            }
+            Job::RecoverGenerate(x, z) => {
+                let proto = generator.recover_proto(worker, x, z);
+                let decorated = generator.is_decorated(&proto);
+                Done::Proto(x, z, proto, decorated)
+            }
             Job::Decorate(x, z, mut region, finals) => {
                 // The final chunks' proto chunks, made here: a
                 // generated proto chunk holding their blocks.
@@ -1648,6 +1707,8 @@ impl Streaming {
             scan_area: ((i32::MIN, i32::MIN), i32::MIN),
             generating: Default::default(),
             failed: Default::default(),
+            retry_tick: 0,
+            load_retries: Vec::new(),
             generation_scan: GenerationScan::default(),
             protos: Default::default(),
             light_views: Default::default(),
@@ -2295,6 +2356,18 @@ impl Streaming {
                 paused: true,
             });
         }
+        self.retry_tick = self.retry_tick.saturating_add(1);
+        let mut waiting = std::mem::take(&mut self.load_retries);
+        for (ready, x, z, attempt) in waiting.drain(..) {
+            if ready > self.retry_tick {
+                self.load_retries.push((ready, x, z, attempt));
+            } else if self.in_range(x, z, 4) || self.near_finished(x, z, 2) {
+                self.submit(Some((x, z)), 0, Job::RetryGenerate(x, z, attempt));
+            } else {
+                self.generating.remove(&(x, z));
+                self.generation_scan.exhausted = false;
+            }
+        }
         ExtraCover::refresh(&mut self.cover, &self.extra);
         if self.forced.is_empty() {
             self.forced_cover = None;
@@ -2343,6 +2416,22 @@ impl Streaming {
             .or_else(|| resume.received.pop_front())
         {
             match done {
+                Done::LoadFailed(x, z, attempt) => {
+                    if !self.generating.contains(&(x, z)) {
+                        continue;
+                    }
+                    if attempt < 3 {
+                        let next = attempt + 1;
+                        self.load_retries.push((
+                            load_retry_ready(self.retry_tick, next),
+                            x,
+                            z,
+                            next,
+                        ));
+                    } else {
+                        self.submit(Some((x, z)), 0, Job::RecoverGenerate(x, z));
+                    }
+                }
                 Done::Proto(x, z, proto, decorated) => {
                     self.generation_scan.exhausted = false;
                     self.generating.remove(&(x, z));
@@ -3134,6 +3223,7 @@ impl Streaming {
         }
         self.generating.clear();
         self.failed.clear();
+        self.load_retries.clear();
         self.decorating = 0;
         self.decorating_finals.clear();
         self.finishing.clear();
@@ -4587,6 +4677,55 @@ fn checkout_protos(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_load_retries_then_uses_saved_chunk_without_generating() {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Generator {
+            reads: AtomicUsize,
+            generated: AtomicUsize,
+        }
+        impl ChunkGenerator for Generator {
+            type Worker = ();
+            fn worker(&self) {}
+            fn try_load(&self, x: i32, z: i32) -> Result<Option<Chunk>, LoadError> {
+                if self.reads.fetch_add(1, Ordering::SeqCst) < 2 {
+                    Err(LoadError)
+                } else {
+                    Ok(Some(Chunk::empty(x, z)))
+                }
+            }
+            fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+                self.generated.fetch_add(1, Ordering::SeqCst);
+                Box::new(())
+            }
+            fn finish(&self, _: Proto) -> Chunk {
+                Chunk::empty(0, 0)
+            }
+        }
+        let generator = Generator {
+            reads: AtomicUsize::new(0),
+            generated: AtomicUsize::new(0),
+        };
+        assert_eq!(load_retry_ready(10, 1), 30);
+        assert_eq!(load_retry_ready(30, 2), 70);
+        assert_eq!(load_retry_ready(70, 3), 130);
+        assert!(matches!(
+            run_generate(&generator, &mut (), 4, 5, 0),
+            Done::LoadFailed(4, 5, 0)
+        ));
+        assert!(matches!(
+            run_generate(&generator, &mut (), 4, 5, 1),
+            Done::LoadFailed(4, 5, 1)
+        ));
+        assert!(matches!(
+            run_generate(&generator, &mut (), 4, 5, 2),
+            Done::Generated(chunk) if (chunk.x, chunk.z) == (4, 5)
+        ));
+        assert_eq!(generator.reads.load(Ordering::SeqCst), 3);
+        assert_eq!(generator.generated.load(Ordering::SeqCst), 0);
+    }
     use super::*;
 
     /// The queue hands out the wanted chunks in the order the full sort did

@@ -6927,6 +6927,36 @@ mod player_rule_tests {
             assert_eq!(seen, (Some(109), Some(true)));
         });
     }
+
+    /// `ServerLevel.updateSleepingPlayerList` counts the level's own players: one in another
+    /// dimension, awake, does not keep the night from being skipped here.
+    #[test]
+    #[ignore = "daily"]
+    fn sleep_counts_only_the_players_in_this_level() {
+        with_guests(|game| {
+            in_this_level(game);
+            let (active, sleeping, deep) = game.sleep_counts();
+            assert!(active >= 2, "two guests here");
+            let host = game.lan.as_mut().unwrap();
+            host.hub.guests.update(0, |g| {
+                g.bed = Some([5, 64, 5]);
+                g.sleep_timer = 100;
+            });
+            let elsewhere = if host.hub.config.dimension == "minecraft:the_nether" {
+                "minecraft:overworld"
+            } else {
+                "minecraft:the_nether"
+            };
+            host.hub
+                .guests
+                .update(1, |g| g.dimension = elsewhere.to_owned());
+            assert_eq!(
+                game.sleep_counts(),
+                (active - 1, sleeping + 1, deep + 1),
+                "the guest elsewhere is not counted"
+            );
+        });
+    }
 }
 
 // Dedicated network settings stay engine-private; never expose the forwarding secret.

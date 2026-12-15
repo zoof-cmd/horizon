@@ -177,7 +177,7 @@ use winit::{
     application::ApplicationHandler,
     error::EventLoopError,
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Window, WindowId},
 };
@@ -1166,6 +1166,38 @@ struct Game<'a> {
     ime_allowed: bool,
     /// The candidate window's area last given to the window, in pixels.
     ime_area: Option<[i32; 4]>,
+    /// Armorizon: a text field had focus as the finger went down, so a tap on it opens the
+    /// keyboard (`window_handler`'s touch); a tap that opens a page with a focused field doesn't.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    touch_press_focused: bool,
+    /// Armorizon: the focused field's caret line last drawn (top and bottom, window pixels): a tap
+    /// on it opens the keyboard, a tap on a button of that page doesn't.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    caret_row: Option<[f64; 2]>,
+    /// Armorizon: the finger an inventory follows (tap, drag, long press, scroll).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    touch_menu: horizon_client_render::touch::MenuFinger,
+    /// Armorizon: the finger on any other menu screen (tap, slider/2D drag, vertical scroll).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    touch_screen: horizon_client_render::touch::MenuFinger,
+    /// Armorizon: carried sub-step GUI pixels for line/row-stepped touch scrolls (Chat, Trading).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    touch_scroll_carry: f64,
+    /// Armorizon: true while dispatching a synthetic `MouseWheel` from a finger drag.
+    touch_scrolling: bool,
+    /// Armorizon: the finger on the close button or the quick-move switch; its moves and lift are
+    /// not the inventory's.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    touch_overlay_finger: Option<u64>,
+    /// Armorizon: the quick-move switch is on, so a tap in an inventory is a Shift-click.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    touch_quick_move: bool,
+    /// Armorizon: Shift was sent down for a replayed press and not yet let go.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    touch_shift_held: bool,
+    /// Armorizon: the slot a dragged stack was picked up from; dropped elsewhere it is put down.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    touch_drop_from: Option<usize>,
     /// When the window lost focus, while it is still without
     /// (`Minecraft.lastActiveTime`: pausing waits 500 ms).
     focus_lost: Option<Instant>,
@@ -1740,6 +1772,7 @@ struct Game<'a> {
     bee_stinger_model: Option<horizon_client::mobs::Part>,
     tnts: horizon_client::join_seq::JoinList<tnt::PrimedTnt>,
     hoppers: FxHashMap<(i32, i32, i32), machines::HopperState>,
+    container_entity_index: machines::ContainerEntityIndex,
     /// The open `host.transaction`s, innermost last (`transactions.rs`).
     transactions: transactions::OpenTransactions,
     /// Backing blocks whose contents notice is on the call stack, innermost last.
@@ -1754,6 +1787,7 @@ struct Game<'a> {
     /// (`tick_guests`), rebuilt after any write to the items (a pickup, a
     /// command, an explosion): see `item_columns`.
     pickup_columns: Option<machines::StampedItemColumns>,
+    entity_query_index: std::cell::RefCell<entity::spatial::EntityQueryIndex>,
     /// Where the mobs are, while the block entities tick (potent sulfur gas).
     pass_mobs: Option<potent_sulfur::PassMobs>,
     /// Block-entity positions retained between ticks for client effects.
@@ -1977,6 +2011,10 @@ struct Game<'a> {
     text_selection: horizon_client::clipboard::AppendSelection,
     /// The world was saved for the application ending (`save_for_exit`).
     saved_for_exit: bool,
+    /// Deduplicates async background saves across a focus-loss / suspend cycle.
+    saved_for_background: bool,
+    /// Soft Android RAM/thermal governor (sheds LOD/radius temporarily without saving over disk).
+    mobile_governor: mobile_governor::GovernorState,
     /// A mod's read-only screen hook can queue the primary client's quit.
     client_quit: std::cell::Cell<ClientQuit>,
     pending_save: Option<saving::ClosingSave>,
@@ -2520,7 +2558,11 @@ impl Game<'_> {
             let eye = [x, y + f64::from(e.eye_height), z];
             return Some((eye, pick_view_vector(e.y_rot, e.x_rot)));
         }
-        Some((self.eye_position()?, pick_view_vector(self.yaw, self.pitch)))
+        let view = pick_view_vector(self.yaw, self.pitch);
+        // Armorizon: a world touch aims through the finger (`touch_world`).
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let view = self.touch_direction(view);
+        Some((self.eye_position()?, view))
     }
     /// `Player.blockInteractionRange`: the block pick's and mining's reach.
     fn reach(&self) -> f64 {
@@ -5398,6 +5440,14 @@ impl Game<'_> {
         }
         // RenderGuiEvent.Pre: a mod's cancel hides the HUD as F1 does.
         let show_hud = !self.ui.hide_gui && !gui_canceled && !self.replay.playing();
+        let mut bottom_lift = 0;
+        if show_hud {
+            self.native_customize_bottom_hud(&mut bottom_lift);
+        }
+        let bottom_lift = bottom_lift.clamp(0, hi.clamp(0, 16));
+        let bottom_hi = hi - bottom_lift;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        self.pad.touch.bottom_hud_lift(bottom_lift as f32);
         // Hud.extractRenderState asks `Screen.isInGameUi` twice: such a screen
         // defers the subtitles over itself, and keeps them while F1 hides the
         // rest of the HUD.
@@ -5485,9 +5535,9 @@ impl Game<'_> {
                         attack,
                     };
                     draws.clear();
-                    hud_layout::hotbar_into(wi, hi, &inputs, &mut draws);
+                    hud_layout::hotbar_into(wi, bottom_hi, &inputs, &mut draws);
                     batch.stock_hotbar_origin =
-                        Some(hud_layout::hotbar_origin(wi, hi).map(|v| v as f32));
+                        Some(hud_layout::hotbar_origin(wi, bottom_hi).map(|v| v as f32));
                     hud_layout::paint_with_scratch(batch, &g.gui.atlas, &draws, &mut glyph_scratch);
                     for d in &draws {
                         if let hud_layout::GuiDraw::Item { slot, x, y, .. } = *d {
@@ -5532,7 +5582,7 @@ impl Game<'_> {
             let vehicle_hearts = if spectator {
                 0
             } else {
-                self.draw_mount_hud(batch, wi, hi)
+                self.draw_mount_hud(batch, wi, bottom_hi)
             };
             let (visual_ticks, visual_millis) = (self.visual_ticks(), self.visual_millis());
             let kind = (!self.creative && !spectator)
@@ -5578,8 +5628,9 @@ impl Game<'_> {
                         let mut blink = self.health_hud.heart_blink(inputs.tick);
                         self.native_heart_blink(&mut blink);
                         draws.clear();
-                        self.health_hud
-                            .layout_into_with_heart_blink(&inputs, wi, hi, blink, &mut draws);
+                        self.health_hud.layout_into_with_heart_blink(
+                            &inputs, wi, bottom_hi, blink, &mut draws,
+                        );
                         draws.as_slice()
                     }
                 };
@@ -5610,10 +5661,11 @@ impl Game<'_> {
             // After the health rows (Hud.extractHotbarAndDecorations): jump, locator or XP bar.
             self.gui_layer("minecraft:contextual_info_bar", batch, |g, batch| {
                 if contextual == ContextualBar::JumpableVehicle {
-                    g.draw_jump_bar(batch, wi, hi);
+                    g.draw_jump_bar(batch, wi, bottom_hi);
                 }
                 if contextual == ContextualBar::Locator {
-                    let (sprite, [x, y, w, h]) = horizon_client::locator_bar::background(wi, hi);
+                    let (sprite, [x, y, w, h]) =
+                        horizon_client::locator_bar::background(wi, bottom_hi);
                     horizon_client::ui::nine_slice(
                         batch,
                         &g.gui.atlas,
@@ -5632,7 +5684,7 @@ impl Game<'_> {
                     hud_layout::experience_colored_into(
                         g.pack.polytone_colors.xp_bar,
                         wi,
-                        hi,
+                        bottom_hi,
                         g.experience.progress,
                         g.experience.level,
                         contextual == ContextualBar::Experience,
@@ -5642,7 +5694,7 @@ impl Game<'_> {
                     hud_layout::paint_with_scratch(batch, atlas, &draws, &mut glyph_scratch);
                 }
                 if contextual == ContextualBar::Locator {
-                    let draws = g.locator_bar_draws(wi, hi);
+                    let draws = g.locator_bar_draws(wi, bottom_hi);
                     hud_layout::paint_with_scratch(batch, &g.gui.atlas, &draws, &mut glyph_scratch);
                 }
             });
@@ -5654,7 +5706,7 @@ impl Game<'_> {
                 });
             } else {
                 self.gui_layer("minecraft:selected_item_name", batch, |g, batch| {
-                    g.draw_selected_name(batch, !g.creative);
+                    g.draw_selected_name(batch, !g.creative, bottom_hi);
                 });
             }
         }
@@ -5667,7 +5719,7 @@ impl Game<'_> {
         });
         if show_hud {
             self.gui_layer("minecraft:overlay_message", batch, |g, batch| {
-                g.draw_overlay_message(batch);
+                g.draw_overlay_message(batch, bottom_hi);
             });
             self.gui_layer("minecraft:title", batch, |g, batch| {
                 g.draw_title(batch);
@@ -5723,6 +5775,12 @@ impl Game<'_> {
             // mod hiding the tab list.
             self.skins_frame_without_tab_list();
         }
+        // Armorizon: the on-screen touch controls, over the HUD while playing.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if show_hud && self.screen == Screen::Playing && self.touch_shown() {
+            self.pad.touch.hud_size(batch.width, batch.height);
+            self.pad.touch.draw(batch, &self.gui.atlas);
+        }
         // The mod layers above the last vanilla layer drawn.
         self.draw_mod_gui_layers(None, batch);
         self.hud_layer_next = None;
@@ -5738,6 +5796,11 @@ impl Game<'_> {
         };
         let drawn = !dialog && self.draw_screen_with_pre_hook(batch);
         match screen {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            Screen::Paused if self.pad.touch.editing() => {
+                self.pad.touch.hud_size(batch.width, batch.height);
+                self.pad.touch.draw_editor(batch, &self.gui.atlas);
+            }
             _ if !drawn => {}
             Screen::Paused if self.pause_menu => self.draw_pause_menu(batch),
             // PauseScreen(false): only its title, at the top.
@@ -5804,7 +5867,10 @@ impl Game<'_> {
             self.draw_screen_with_post_hook(batch);
         }
         self.draw_saving_indicator(batch);
-        self.draw_every_toast(batch, !show_hud);
+        let hide_toasts = !show_hud;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let hide_toasts = hide_toasts || self.pad.touch.editing();
+        self.draw_every_toast(batch, hide_toasts);
         if !dialog && self.server_packs.prompt.is_none() {
             self.remote_hud(batch);
             self.draw_editor_overlays(batch);
@@ -5812,6 +5878,7 @@ impl Game<'_> {
         self.draw_studio_bars(batch);
         if show_hud {
             self.draw_pad_guide(batch, guide_from);
+            self.draw_touch_controls(batch);
         }
     }
 
@@ -8776,6 +8843,10 @@ impl Game<'_> {
         Ok(rendered)
     }
     fn render_frame(&mut self) -> Result<bool> {
+        if horizon_system::resources::take_pressure() != 0 {
+            self.audio.trim_reproducible_cache();
+            horizon_system::resources::release_free_memory();
+        }
         self.render_with(|renderer, frame| {
             horizon_client::spans::time("renderer", || renderer.render(frame))
         })
@@ -9617,6 +9688,9 @@ impl Game<'_> {
         let glowing = std::mem::take(self.glowing_vertices.get_mut());
         let shadow_only = std::mem::take(self.shadow_only_vertices.get_mut());
         let skin = std::mem::take(self.skin_frame.get_mut());
+        // Armorizon: the chat above the phone's keyboard.
+        #[cfg(target_os = "android")]
+        self.lift_over_keyboard(&mut hud);
         let frame = Frame {
             weather: &weather,
             weather_time: horizon_client::weather::Time::new(self.world.game_time, alpha as f32),
@@ -9633,6 +9707,8 @@ impl Game<'_> {
             sky,
             shadow_scene_revision: (self.world.revision, self.world.chunks.membership_revision()),
             shadow_cache: self.settings.horizon.shadow_cache,
+            shadow_quality: self.settings.horizon.shadow_quality,
+            max_shadow_distance: self.settings.horizon.max_shadow_distance,
             distance,
             detail_distance: (self.streaming.radius * 16) as f32,
             world_warp,
@@ -9831,6 +9907,15 @@ impl Game<'_> {
     fn prepare_frame_hud(&mut self, size: [u32; 2]) -> HudBatch {
         let mut hud = std::mem::replace(&mut self.hud_batch, HudBatch::scratch([1, 1]));
         horizon_client::spans::time("hud", || self.hud_into(size, &mut hud));
+        // Armorizon: over an open inventory (after it, so it's sharp and on top), the touch
+        // controls' close button.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if matches!(self.screen, Screen::Inventory | Screen::Creative) && self.touch_shown() {
+            self.pad.touch.draw_close(&mut hud, &self.gui.atlas);
+            self.pad
+                .touch
+                .draw_quick_move(&mut hud, &self.gui.atlas, self.touch_quick_move);
+        }
         self.flush_ime(&mut hud);
         self.native_gui_render_post(&mut hud, self.ui.hide_gui, self.focused);
         self.resolve_inline_profiles(&hud.inline_profiles);
@@ -9933,6 +10018,9 @@ impl Game<'_> {
         if let WindowEvent::Focused(false) = &event {
             self.update_modifiers(winit::keyboard::ModifiersState::empty());
             self.debug_keys.reset();
+            // A finger lifted while unfocused is never seen; don't wait for it.
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            self.touch_screen.reset();
         }
         // Pack drops on the resource-pack and Create New World screens.
         if let WindowEvent::DroppedFile(path) = &event {
@@ -10387,8 +10475,20 @@ impl Game<'_> {
                     self.focused = focused;
                     self.focus_lost = (!focused).then(Instant::now);
                     if focused {
+                        self.saved_for_background = false;
+                        #[cfg(any(target_os = "android", target_os = "ios"))]
+                        self.audio.resume_output();
                         self.regrab_on_refocus();
                     } else {
+                        #[cfg(any(target_os = "android", target_os = "ios"))]
+                        {
+                            self.pad.touch.clear();
+                            // Phones only: a desktop alt-tab neither saves nor mutes.
+                            self.save_for_background();
+                            if self.settings.file.bool("pauseOnLostFocus") {
+                                self.audio.suspend_output();
+                            }
+                        }
                         // A held pointer goes with the focus, wherever the
                         // system keeps the grab: the window asks for it back
                         // when the focus returns (`regrab_on_refocus`).
@@ -10497,12 +10597,17 @@ impl Game<'_> {
                     // MouseHandler.onScroll: discrete scrolling and the wheel sensitivity.
                     let discrete = self.settings.discrete_scroll;
                     let wheel_sensitivity = f64::from(self.settings.mouse_wheel_sensitivity);
+                    let touch_scroll = self.touch_scrolling;
                     let scaled = |v: f64| {
-                        (if discrete {
-                            horizon_client::mouse::java_signum(v)
-                        } else {
+                        if touch_scroll {
                             v
-                        }) * wheel_sensitivity
+                        } else {
+                            (if discrete {
+                                horizon_client::mouse::java_signum(v)
+                            } else {
+                                v
+                            }) * wheel_sensitivity
+                        }
                     };
                     let d = scaled(raw_y) as f32;
                     // ScreenEvent.MouseScrolled.Pre: the open screen hears of
@@ -10566,7 +10671,7 @@ impl Game<'_> {
                             self.settings.gui_scale_inputs(),
                         );
                         let gui = (batch.width, batch.height);
-                        if step_scroll {
+                        if step_scroll || touch_scroll {
                             title.step_scroll(d, self.cursor, gui);
                         } else if stick_scroll {
                             title.stick_scroll(d, self.cursor, gui);
@@ -11381,9 +11486,16 @@ impl Game<'_> {
                         Vec::new()
                     };
                     let mut perf_times = None;
+                    let fps_limit = self.framerate_limit();
+                    let preferred_hz = self.settings.extras.refresh_rate;
                     if let Some(r) = self.renderer.as_mut() {
                         let cpu = now.elapsed().saturating_sub(r.last_wait);
                         horizon_threads::work::tick_end(cpu.as_nanos() as u64);
+                        horizon_client_render::android_runtime::frame_hint(
+                            cpu,
+                            fps_limit,
+                            preferred_hz,
+                        );
                         if rendered {
                             let ms = |d: Duration| d.as_secs_f32() * 1000.0;
                             perf_times = Some((ms(cpu), r.gpu_times.last().copied()));
@@ -11400,9 +11512,15 @@ impl Game<'_> {
                             let settled =
                                 self.screen == Screen::Playing && !self.streaming.terrain_loading();
                             if !exporting {
+                                let shader_scale_cap = (r.shader_pack_kind() == Some("iris"))
+                                    .then(|| {
+                                        self.pack_ids.as_ref().and_then(|ids| ids.auto_scale_cap)
+                                    })
+                                    .flatten();
                                 frame_autotune::observe(
                                     &self.settings.horizon,
                                     settled,
+                                    shader_scale_cap,
                                     (&mut self.gpu_culling_auto, &mut self.dynamic_resolution),
                                     &mut self.frame_graph,
                                     r,
@@ -11426,6 +11544,8 @@ impl Game<'_> {
                     if !exporting {
                         self.limit_frame();
                     }
+                    #[cfg(target_os = "android")]
+                    self.tick_mobile_governor();
                     let paused = self.pauses_game();
                     if paused != self.pause {
                         let mut cancel = false;
@@ -11438,7 +11558,7 @@ impl Game<'_> {
                     if let Some(server) = &self.integrated {
                         server.set_paused(self.pause);
                         server.set_distances(
-                            self.settings.render_distance,
+                            self.governed_render_distance(),
                             self.settings.simulation_distance,
                             self.settings.entity_distance,
                         );
@@ -11784,6 +11904,25 @@ impl<'a> Game<'a> {
             focus_after_run: None,
             ime_allowed: false,
             ime_area: None,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            touch_press_focused: false,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            caret_row: None,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            touch_menu: Default::default(),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            touch_screen: Default::default(),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            touch_scroll_carry: 0.0,
+            touch_scrolling: false,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            touch_overlay_finger: None,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            touch_quick_move: false,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            touch_shift_held: false,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            touch_drop_from: None,
             focus_lost: None,
             modifiers: winit::keyboard::ModifiersState::empty(),
             fullscreen: horizon_client::window::FullscreenState::new(false),
@@ -11826,7 +11965,7 @@ impl<'a> Game<'a> {
             spectator_gui: Default::default(),
             previous: now,
             last_input: now,
-            pad: Default::default(),
+            pad: pad::Pads::new(),
             input_source: play_input::input_source(role),
             frames: 0,
             glint_frame: Default::default(),
@@ -12098,6 +12237,7 @@ impl<'a> Game<'a> {
             bee_stinger_model: prepared.bee_stinger_model,
             tnts: Default::default(),
             hoppers: Default::default(),
+            container_entity_index: Default::default(),
             transactions: Default::default(),
             block_entity_tick_key: None,
             block_entity_tick_items: None,
@@ -12108,6 +12248,7 @@ impl<'a> Game<'a> {
             mod_container_viewers: HashMap::new(),
             item_columns: None,
             pickup_columns: None,
+            entity_query_index: Default::default(),
             pass_mobs: None,
             spawner_tick_positions: Vec::new(),
             trial_spawner_tick_positions: Vec::new(),
@@ -12225,6 +12366,8 @@ impl<'a> Game<'a> {
             user_input: Default::default(),
             text_selection: Default::default(),
             saved_for_exit: false,
+            saved_for_background: false,
+            mobile_governor: Default::default(),
             client_quit: std::cell::Cell::new(ClientQuit::Running),
             pending_save: None,
             server_tick_deadline: None,

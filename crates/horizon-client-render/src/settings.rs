@@ -259,6 +259,15 @@ pub struct Settings {
     /// The name of the Horizon shader pack the renderer has loaded, from its manifest (set by
     /// the game, not saved): `shader_packs` holds no titles until its page was opened.
     pub running_pack: Option<String>,
+    /// True when the built-in hidden `meridian_bedrock_hud` mod is active, exposing its HUD
+    /// toggles directly inside Video Settings (not persisted in `options.txt`).
+    pub bedrock_hud_available: bool,
+    /// Mirrors `meridian_bedrock_hud`'s `coordinates` setting while Options is open.
+    pub bedrock_hud_coordinates: bool,
+    /// Mirrors `meridian_bedrock_hud`'s `paper_doll` setting while Options is open.
+    pub bedrock_hud_paper_doll: bool,
+    /// Mirrors `meridian_bedrock_hud`'s `chat_layout` setting while Options is open.
+    pub bedrock_hud_chat_layout: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -346,6 +355,10 @@ impl Default for Settings {
             shader_packs: Vec::new(),
             shader_options: None,
             running_pack: None,
+            bedrock_hud_available: false,
+            bedrock_hud_coordinates: true,
+            bedrock_hud_paper_doll: false,
+            bedrock_hud_chat_layout: true,
         }
     }
 }
@@ -400,6 +413,16 @@ impl Settings {
         crate::gamepad::store::loaded();
     }
     pub fn load(path: &Path) -> Self {
+        // A phone's first run: none of the settings files exists yet, so it gets the phone
+        // defaults (`phone_defaults`); a saved choice is never replaced.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let first_phone_run = path.parent().is_some_and(|dir| {
+            crate::phone_defaults::is_fresh(
+                path.exists(),
+                dir.join(crate::graphics::FILE).exists(),
+                dir.join(crate::extras::FILE).exists(),
+            )
+        });
         let mut horizon = path
             .parent()
             .map(crate::graphics::Graphics::load)
@@ -458,6 +481,10 @@ impl Settings {
                 ..Self::default()
             },
         };
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if first_phone_run {
+            crate::phone_defaults::apply_for_this_device(&mut settings);
+        }
         // Horizon's own key bindings live in horizon-extras.txt, not in options.txt.
         let emote = settings.extras.emote_key.clone();
         settings.keys.set("key.emote", &emote);
@@ -599,6 +626,10 @@ impl Settings {
             shader_packs: Vec::new(),
             shader_options: None,
             running_pack: None,
+            bedrock_hud_available: false,
+            bedrock_hud_coordinates: true,
+            bedrock_hud_paper_doll: false,
+            bedrock_hud_chat_layout: true,
             auto_jump: f.bool("autoJump"),
             language: f.string("lang"),
             force_unicode: f.bool("forceUnicodeFont"),
@@ -978,6 +1009,8 @@ pub enum Opt {
     /// How hard an Xbox pad's impulse triggers buzz (`PadSettings::impulse_strength`).
     PadImpulseStrength,
     PadPlayInBackground,
+    /// The on-screen touch controls (`PadSettings::touch`).
+    PadTouch,
     PadAdaptiveTriggers,
     PadLightbar,
     PadLookSensitivity,

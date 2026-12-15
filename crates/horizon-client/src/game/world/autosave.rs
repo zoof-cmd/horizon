@@ -2,6 +2,29 @@
 //! `onTickRateChanged`), the players' autosaves, and the world's metadata (level.dat).
 use super::*;
 
+fn save_guests_on_autosave(
+    dedicated: bool,
+    integrated: bool,
+    stop_in_progress: bool,
+    keep_owner_files: bool,
+) -> bool {
+    dedicated && !stop_in_progress || integrated && !keep_owner_files
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::save_guests_on_autosave;
+
+    #[test]
+    fn saves_guests_for_running_dedicated_and_healthy_integrated_servers() {
+        assert!(save_guests_on_autosave(true, false, false, false));
+        assert!(!save_guests_on_autosave(true, false, true, false));
+        assert!(save_guests_on_autosave(false, true, false, false));
+        assert!(!save_guests_on_autosave(false, true, false, true));
+        assert!(!save_guests_on_autosave(false, false, false, false));
+    }
+}
+
 impl Game<'_> {
     pub(super) fn admit_entity_save() -> Result<()> {
         if !horizon_client::join_seq::visibility::passes_settled() {
@@ -98,12 +121,25 @@ impl Game<'_> {
         // PlayerList.saveAll: every placed player saves with the server, to
         // their own file (`PlayerDataStorage.save`); the owner is also in the
         // file level.dat names, which is the one it loads from
-        // (`playerdata::load_owner`).
-        // A stop saved its players before the world and writes none after it.
-        if self.options.execution_role == execution_role::ExecutionRole::DedicatedServer
-            && self.stop_players.is_none()
-            && let Some(host) = self.lan.as_mut()
-        {
+        // (`playerdata::load_owner`). The integrated server too (vanilla's
+        // `IntegratedServer` saves everyone on its autosave): its LAN guests were
+        // saved only when they left, so a crash of the host took them back to
+        // when they had joined. Its owner is in level.dat, written above, and a
+        // crash teardown (`keep_owner_files`) leaves everyone's last good file.
+        let dedicated =
+            self.options.execution_role == execution_role::ExecutionRole::DedicatedServer;
+        let integrated =
+            self.options.execution_role == execution_role::ExecutionRole::IntegratedServer;
+        let save_guests = save_guests_on_autosave(
+            dedicated,
+            integrated,
+            self.stop_players.is_some(),
+            self.keep_owner_files,
+        );
+        if save_guests && let Some(host) = self.lan.as_mut() {
+            let owner = (!dedicated)
+                .then(|| host.owner.as_ref().map(|o| o.uuid))
+                .flatten();
             // The vehicle tree goes into a player's file when they leave
             // (`take_parent_vehicle`); here it stays in the chunk saves.
             use horizon_core::provenance::{Pass, Place};
@@ -120,7 +156,7 @@ impl Game<'_> {
             // observed once its file is there: the same view, in the same tick.
             let mut sealed = Vec::new();
             guests.update_all(|g| {
-                if g.placed {
+                if g.placed && Some(g.uuid) != owner {
                     // Read-only fixture input, correlated with the real save receipt.
                     // Keep this identical on the untouched/fixed selector builds.
                     if std::env::var_os("HORIZON_DEV_ADVANCEMENT_SELECTOR_AUDIT").is_some() {
@@ -163,10 +199,8 @@ impl Game<'_> {
                     });
             }
         }
-        if self.options.execution_role == execution_role::ExecutionRole::DedicatedServer
-            && let Some(host) = self.lan.as_ref()
-        {
-            self.save_connected_guest_statistics(host);
+        if save_guests && let Some(host) = self.lan.as_ref() {
+            self.save_connected_guest_statistics(host, dedicated);
             for guest in host.hub.guests.iter() {
                 if host
                     .owner

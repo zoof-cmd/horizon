@@ -660,6 +660,9 @@ pub struct PadSettings {
     pub vibration: bool,
     /// The pad keeps driving the game while its window has no focus.
     pub play_in_background: bool,
+    /// The on-screen touch controls (`touch` in horizon-client-render) show in play, and a
+    /// finger on a menu is its mouse. Off by default: only a touch screen needs them.
+    pub touch: bool,
     /// A DualSense's triggers push back (Horizon's; docs/controllers.md).
     pub adaptive_triggers: bool,
     /// An Xbox One pad's impulse triggers buzz with the handles (docs/controllers.md).
@@ -724,6 +727,7 @@ impl Default for PadSettings {
             enabled: true,
             vibration: true,
             play_in_background: false,
+            touch: false,
             adaptive_triggers: true,
             impulse_triggers: true,
             block_vibration: true,
@@ -798,6 +802,7 @@ impl PadSettings {
                 "enabled" => s.enabled = flag(s.enabled),
                 "vibration" => s.vibration = flag(s.vibration),
                 "playInBackground" => s.play_in_background = flag(s.play_in_background),
+                "touch" => s.touch = flag(s.touch),
                 "adaptiveTriggers" => s.adaptive_triggers = flag(s.adaptive_triggers),
                 "impulseTriggers" => s.impulse_triggers = flag(s.impulse_triggers),
                 "blockVibration" => s.block_vibration = flag(s.block_vibration),
@@ -958,6 +963,7 @@ impl PadSettings {
             "playInBackground:{}\n",
             bool_text(self.play_in_background)
         ));
+        text.push_str(&format!("touch:{}\n", bool_text(self.touch)));
         text.push_str(&format!(
             "radialMode:{}\nradialStick:{}\n",
             self.radial_mode.name(),
@@ -1848,6 +1854,21 @@ impl Rumble {
     }
 }
 
+/// Armorizon: a [`Rumble::shape`] as the phone's one motor plays it: `(millis, amplitude 1..=255)`
+/// per step, the stronger of the two pad motors setting the level. Steps of no length are left out.
+pub fn phone_steps(shape: &[Pulse]) -> Vec<(u32, u8)> {
+    shape
+        .iter()
+        .filter(|p| p.millis > 0)
+        .map(|p| {
+            (
+                p.millis,
+                (p.strong.max(p.weak) * 255.0).round().clamp(1.0, 255.0) as u8,
+            )
+        })
+        .collect()
+}
+
 /// What a trigger feels like, from what its action is doing (docs/controllers.md "Adaptive
 /// triggers"); the controller code turns it into a DualSense trigger effect.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2191,6 +2212,9 @@ bind_key.hotbar.2:north
         assert!(!on.play_in_background);
         on.play_in_background = true;
         assert!(PadSettings::parse(&on.serialize()).play_in_background);
+        assert!(!on.touch);
+        on.touch = true;
+        assert!(PadSettings::parse(&on.serialize()).touch);
     }
 
     #[test]
@@ -3035,6 +3059,32 @@ bind_key.hotbar.2:north
             Rumble::BlockBroken.pulse().unwrap().millis
         );
         assert!(Rumble::Hurt(0.0).shape().is_empty());
+    }
+
+    #[test]
+    fn the_phone_plays_a_shape_as_millis_and_amplitudes() {
+        // One felt step; a hit: three, fading; a step with no length is dropped.
+        assert_eq!(phone_steps(&Rumble::BlockBroken.shape()), [(120, 153)]);
+        let hurt = phone_steps(&Rumble::Hurt(4.0).shape());
+        assert_eq!(hurt.len(), 3);
+        assert!(hurt.windows(2).all(|w| w[1].1 < w[0].1));
+        let mut shape = Rumble::BlockBroken.shape();
+        shape.push(Pulse {
+            millis: 0,
+            ..shape[0]
+        });
+        shape.push(Pulse {
+            strong: 0.0,
+            weak: 0.0,
+            triggers: [0.0; 2],
+            millis: 5,
+        });
+        assert_eq!(
+            phone_steps(&shape),
+            [(120, 153), (5, 1)],
+            "never silent: amplitude 0 would mean off"
+        );
+        assert!(phone_steps(&Rumble::Hurt(0.0).shape()).is_empty());
     }
 
     #[test]

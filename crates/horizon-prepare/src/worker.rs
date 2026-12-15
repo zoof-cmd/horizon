@@ -29,7 +29,7 @@ pub(crate) struct Worker {
 
 impl Worker {
     pub(crate) fn new(run: &Run, name: &str, classes: &Path, cp: &str) -> Result<Self, String> {
-        let mut command = java::command(&run.jdk.java);
+        let mut command = run.jdk.java_command();
         command.args(java::BATCH_OPTIONS).args([
             "-Xmx2G",
             "-cp",

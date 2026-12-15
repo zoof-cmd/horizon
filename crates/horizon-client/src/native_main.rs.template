@@ -1,12 +1,20 @@
 //! Fixed prebuilt entry point shared by both native mod routes.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #[used]
 static HOLDER_CAPABILITY: [u8; horizon_mod_package::holder::CAPABILITY.len()] =
     horizon_mod_package::holder::CAPABILITY;
 #[used]
 static GAME_IDENTITY: [u8; horizon_mod_package::game_identity::MARK.len()] =
     horizon_mod_package::game_identity::MARK;
+#[allow(unsafe_code)]
 fn main() {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    if let Some(path) = horizon_client::logging::default_vulkan_cache_path(
+        std::env::var_os("HORIZON_VK_PIPELINE_CACHE").as_deref(),
+    ) {
+        // SAFETY: this is the start of main, before the game creates any threads.
+        unsafe { std::env::set_var("HORIZON_VK_PIPELINE_CACHE", path) };
+    }
     std::hint::black_box(&HOLDER_CAPABILITY);
     std::hint::black_box(&GAME_IDENTITY);
     // A client SDK's executable is the official game (docs/layers.md, "What players get"); the

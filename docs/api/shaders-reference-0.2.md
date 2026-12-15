@@ -573,7 +573,8 @@ These bindings are Horizon's, as their `horizon_` names say, and change with the
   blocks, clears it). A texture has this frame's version, `<name>`, and last frame's, `<name>_previous`; a buffer
   has one. Both names are free WGSL names, as an `output`'s, and no word WGSL reserves.
 - `[[before_world]]`: a compute pass once a frame, before the world draws: `file`, `dispatch` (`[x, y, z]`
-  cells, or `"pixels"`, one per texel of the render size), `workgroup = [x, y, z]`, `reads` and `writes`.
+  cells, or `"pixels"`, `"pixels_half"` or `"pixels_quarter"`, one per texel at full, half or quarter
+  render size respectively, rounded up to at least one texel), `workgroup = [x, y, z]`, `reads` and `writes`.
 - `[[post]]` with `compute = true` and the same keys: a dispatch in the chain where it stands. It has no `output`
   or `scale`, isn't the last entry and doesn't advance `previous`. An ordinary pass lists what it `reads`, and its
   `output` may name a kept texture, which it draws at that texture's size.

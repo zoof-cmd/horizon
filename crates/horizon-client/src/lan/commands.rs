@@ -162,9 +162,11 @@ impl CommandTree {
             extra,
             &[],
             &crate::gamerules::rule_registry(),
+            false,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn packet_with_features(
         &self,
         level: u8,
@@ -173,6 +175,7 @@ impl CommandTree {
         extra: &Value,
         features: &[String],
         registry: &crate::gamerules::RuleRegistry,
+        pregen_open: bool,
     ) -> Commands {
         let minecart_improvements = features
             .iter()
@@ -194,7 +197,11 @@ impl CommandTree {
             .find("pregen")
             .is_some()
         {
-            crate::pregen::command_tree()
+            if pregen_open {
+                crate::pregen::command_tree_open()
+            } else {
+                crate::pregen::command_tree()
+            }
         } else {
             Value::Null
         };

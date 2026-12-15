@@ -52,6 +52,34 @@ impl Lcg {
 }
 
 #[test]
+fn ticket_counts_track_duplicate_memories_and_owner_replacement() {
+    let p = [1, 64, 2];
+    let q = [3, 64, 4];
+    let mut sections = Sections::default();
+    let first = Held {
+        id: 7,
+        tickets: [Some(p), Some(p), Some(q), None],
+        ..Held::default()
+    };
+    let second = Held {
+        id: 8,
+        tickets: [Some(p), None, None, None],
+        ..Held::default()
+    };
+    sections.change_tickets(&first, true);
+    sections.change_tickets(&second, true);
+    let counts = TicketCounts(Arc::new(sections.clone()));
+    assert_eq!(counts.others_at(7, p), 1);
+    assert_eq!(counts.others_at(8, p), 2);
+    assert_eq!(counts.others_at(8, q), 1);
+    sections.change_tickets(&first, false);
+    let counts = TicketCounts(Arc::new(sections));
+    assert_eq!(counts.others_at(7, p), 1);
+    assert_eq!(counts.others_at(8, p), 0);
+    assert_eq!(counts.others_at(8, q), 0);
+}
+
+#[test]
 #[ignore = "daily"]
 fn index_answers_as_the_scan_of_every_villager_did() {
     let root = std::env::var_os("HORIZON_TEST_RESOURCES").expect("prepared resources");
@@ -153,6 +181,23 @@ fn index_answers_as_the_scan_of_every_villager_did() {
                 view.village = Some(&index);
                 let mut bare = view.clone();
                 bare.village = None;
+                let counts = index.ticket_counts(&view);
+                for seen in snapshot.iter().take(4) {
+                    let mob = Mob::new(seen.id, Arc::clone(&kind), Vec3::new(0.0, 64.0, 0.0), 0.0);
+                    let reference = super::super::villager_brain::others_tickets(&mob, &view);
+                    for p in snapshot
+                        .iter()
+                        .take(8)
+                        .flat_map(|s| [s.job, s.bed, s.potential_job, s.meeting])
+                        .flatten()
+                    {
+                        assert_eq!(
+                            counts.others_at(seen.id, p),
+                            reference.get(&p).copied().unwrap_or(0),
+                            "tick {tick}"
+                        );
+                    }
+                }
                 // Every mob of the tick asks, with its own sites.
                 for _ in 0..8 {
                     let own: Vec<Section> = (0..rng.next(4))

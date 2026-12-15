@@ -425,10 +425,7 @@ fn record(
     size: [u32; 2],
     timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
 ) {
-    let cells = match p.dispatch {
-        Dispatch::Cells(cells) => cells,
-        Dispatch::Pixels => [size[0], size[1], 1],
-    };
+    let cells = p.dispatch.cells(size);
     let [x, y, z] = [0, 1, 2].map(|i| cells[i].div_ceil(p.workgroup[i]));
     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
         label: Some(&p.label),

@@ -1,0 +1,19 @@
+# Fork integration onto 7ec3f5b (work in progress)
+
+The merge from 83fb8bb is incomplete and has not been built or tested.
+
+- `crates/horizon-client-render/src/entity.wgsl` → upstream unwarped sky plus fork's far-plane late sky, using upstream's unwarped vertex path.
+- `crates/horizon-client-render/src/gfx/flat.rs` → upstream scratch cleanup plus fork's submitted-range tracking.
+- `crates/horizon-client/src/game/interface/perspective.rs` → both independent tests, upstream detached camera and fork parked-pointer preview.
+- `crates/horizon-client/src/game/network/remote/apply_packet.rs` → upstream chunk-batch calculator instead of the duplicate fork implementation.
+- `crates/horizon-client/src/game/network/remote_chunks.rs` → both upstream heightmap and fork asynchronous decoder tests.
+- `crates/horizon-client-render/src/gfx/native_post.rs` → fork Hi-Z bindings with upstream texture-entry API.
+- `crates/horizon-client-render/src/streaming.rs` → upstream failed-generation tracking and fork load retries retained separately.
+- `crates/horizon-client/assets/horizon/lang/en_us.json` → retain both upstream and fork translation entries.
+- `crates/horizon-client-render/src/lod.rs` → retain upstream waiting-source queues with fork's shared secondary thread budget and matching tests.
+- `crates/horizon-client/src/game/modding/native_entity_refs.rs` → retain fork entity index and upstream TNT-grid fallback and ordering.
+- `crates/horizon-client-render/src/gfx/world_post.rs` → retain upstream warped reprojection and fork upscaling sizes and object motion, with distinct field names.
+- `crates/horizon-client-render/src/world_post.wgsl` → combine upstream warp reprojection and fork TAA upscaling/object motion; uniform layout follows Rust.
+- `crates/horizon-client-render/src/graphics_ui.rs` → retain independent upstream settings and fork Bedrock HUD tests.
+- `crates/horizon-client-render/src/gfx/frame_gen.rs` → reuse fork object-motion pass for TAA and frame generation with upstream warp parameters and reprojection.
+- `crates/horizon-client-render/src/gfx.rs` → retain fork mesh shaders and frame generation over packs, upstream post-pack mod primitives and warp-aware camera motion.

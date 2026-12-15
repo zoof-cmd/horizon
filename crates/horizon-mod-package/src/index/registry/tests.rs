@@ -146,7 +146,8 @@ impl Scratch {
         build(&Sources {
             registry: &repo,
             files: &files,
-            release: super::super::FILE_HOST,
+            // The sample index describes the upstream registry, independently of this fork's host.
+            release: "https://github.com/horizon-rust/horizon-mods/releases/download/",
             site: "https://horizon-rust.github.io/horizon-mods/",
             generated: "2026-10-24T18:00:00Z".into(),
         })

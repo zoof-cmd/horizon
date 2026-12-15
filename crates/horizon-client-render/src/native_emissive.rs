@@ -99,6 +99,20 @@ pub fn load_optifine(root: &ResourceSource, sprites: &mut Sprites) -> Vec<(Strin
 /// where its alpha is at least 0.1 (OptiFine renders SOLID textures' overlays as CUTOUT).
 pub const CUTOUT: u32 = 1 << 31;
 
+/// Expand the shader's sorted, bounded pair list into a layer-indexed lookup table.
+/// Duplicate bases retain the first pair, as in the original shader search.
+pub fn direct_table(layer_count: usize, pairs: &[[u32; 4]]) -> Vec<u32> {
+    let mut table = vec![u32::MAX; layer_count];
+    for pair in pairs.iter().take(MAX) {
+        if let Some(entry) = table.get_mut(pair[0] as usize) {
+            if *entry == u32::MAX {
+                *entry = pair[1];
+            }
+        }
+    }
+    table
+}
+
 /// The frame's overlay table: native mods' pairs (at most [`NATIVE`] requested), then the packs'
 /// OptiFine pairs flagged [`CUTOUT`] (at most [`MAX`] - [`NATIVE`], as [`load_optifine`] loads),
 /// one per base layer with native mods' first, sorted by base layer for the shader's early exit.
@@ -136,6 +150,37 @@ pub fn mappings<'a>(
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn direct_table_matches_sorted_shader_search() {
+        let pairs = [
+            [0, 4, 0, 0],
+            [2, 8 | CUTOUT, 0, 0],
+            [2, 9, 0, 0],
+            [6, 0, 0, 0],
+            [20, 7, 0, 0],
+        ];
+        let direct = direct_table(12, &pairs);
+        for layer in 0..12u32 {
+            let mut old = u32::MAX;
+            for pair in pairs.iter().take(MAX) {
+                if pair[0] == layer {
+                    old = pair[1];
+                    break;
+                }
+                if pair[0] > layer {
+                    break;
+                }
+            }
+            assert_eq!(direct[layer as usize], old, "layer {layer}");
+        }
+        assert!(direct_table(0, &pairs).is_empty());
+
+        let many: Vec<_> = (0..130).map(|n| [n, n + 1, 0, 0]).collect();
+        let direct = direct_table(130, &many);
+        assert_eq!(direct[127], 128);
+        assert_eq!(direct[128], u32::MAX);
+    }
 
     /// A 16x16 image of one colour, `shade` its red (images of different shades never share a
     /// sprite layer).

@@ -248,8 +248,52 @@ impl Game<'_> {
         self.remote.as_ref()?.far_terrain
     }
 
-    /// LOD Distance as far terrain uses it.
+    /// Effective streaming render distance, temporarily reduced only when `mobile_governor` trims it.
+    pub(in crate::game) fn governed_render_distance(&self) -> i32 {
+        self.mobile_governor
+            .effective_distance(self.settings.render_distance)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(in crate::game) fn tick_mobile_governor(&mut self) {
+        let now = std::time::Instant::now();
+        if !self.mobile_governor.due(now) {
+            return;
+        }
+        let meminfo = std::fs::read_to_string("/proc/meminfo").ok();
+        let mem = meminfo
+            .as_deref()
+            .and_then(crate::game::mobile_governor::parse_meminfo);
+        let thermal = horizon_client_render::android_runtime::thermal_status();
+        let prev_dist = self.governed_render_distance();
+        let has_lod = self.lod.is_some();
+        if self
+            .mobile_governor
+            .observe(now, self.settings.render_distance, has_lod, mem, thermal)
+        {
+            let new_dist = self.governed_render_distance();
+            if new_dist != prev_dist {
+                self.streaming.radius = self.streaming_render_distance(
+                    self.remote.as_ref().map(|remote| remote.view_distance),
+                );
+                self.all_sections_changed();
+            }
+            if let Some(server) = &self.integrated {
+                server.set_distances(
+                    new_dist,
+                    self.settings.simulation_distance,
+                    self.settings.entity_distance,
+                );
+            }
+        }
+    }
+
+    /// LOD Distance as far terrain uses it (`graphics::lod_distance_capped`), or `0` while
+    /// temporarily shed by the Android memory/thermal governor.
     pub(super) fn lod_distance(&self) -> u32 {
+        if self.mobile_governor.lod_suppressed {
+            return 0;
+        }
         let (distance, _) = self.far_terrain_choice();
         distance.min(horizon_client::lod::MAX_CHUNKS)
     }
@@ -265,7 +309,7 @@ impl Game<'_> {
 
     /// The client streams to its chosen distance within the server's one-chunk margin.
     pub(super) fn streaming_render_distance(&self, server_distance: Option<i32>) -> i32 {
-        let distance = self.settings.render_distance;
+        let distance = self.governed_render_distance();
         server_distance.map_or(distance, |server| {
             distance.min(server.saturating_add(1)).max(2)
         })

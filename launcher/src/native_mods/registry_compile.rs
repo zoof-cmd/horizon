@@ -149,6 +149,13 @@ pub(super) struct Options<'a> {
     pub adapter: &'a Path,
 }
 
+/// The wrapper an environment variable names, as Cargo reads it: unset or empty is none.
+fn wrapper_var(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 fn compiler_plan(
     rust: &Toolchain,
     game: &Path,
@@ -157,8 +164,9 @@ fn compiler_plan(
     registry_rustc::Plan {
         rustc: rust.rustc(),
         target: rust.host.target.into(),
-        cache_wrapper: std::env::var_os("RUSTC_WRAPPER").map(PathBuf::from),
-        workspace_wrapper: std::env::var_os("RUSTC_WORKSPACE_WRAPPER").map(PathBuf::from),
+        // Cargo reads an empty RUSTC_WRAPPER as no wrapper (CI sets it to ''); so must we.
+        cache_wrapper: wrapper_var("RUSTC_WRAPPER"),
+        workspace_wrapper: wrapper_var("RUSTC_WORKSPACE_WRAPPER"),
         // Transitive proc-macro metadata lives in host, just as on the direct SDK route.
         search: vec![game.join("deps"), game.join("host")],
         native: game.join("native"),

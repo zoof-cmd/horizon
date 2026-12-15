@@ -1,5 +1,27 @@
 use super::*;
 
+#[test]
+fn sound_cache_budget_scales_and_preserves_desktop_limit() {
+    assert_eq!(sound_cache_budget(Some(512 << 20)), 8 << 20);
+    assert_eq!(sound_cache_budget(Some(2 << 30)), 32 << 20);
+    assert_eq!(sound_cache_budget(Some(16 << 30)), 64 << 20);
+    assert_eq!(sound_cache_budget(None), 64 << 20);
+}
+
+#[test]
+fn sound_cache_evicts_oldest_and_oversized_samples_without_stopping_playback() {
+    let mut cache = SoundCache::default();
+    let samples = Arc::new(vec![0.0; 4]);
+    cache.insert_with_budget("a".into(), Some((samples.clone(), 44_100, 1)), 16);
+    cache.insert_with_budget("b".into(), Some((samples.clone(), 44_100, 1)), 16);
+    assert!(cache.get("a").is_none());
+    assert!(cache.get("b").is_some());
+    cache.insert_with_budget("large".into(), Some((samples.clone(), 44_100, 1)), 8);
+    assert!(cache.entries.is_empty());
+    assert_eq!(cache.bytes, 0);
+    assert_eq!(samples.len(), 4);
+}
+
 /// A run of backend errors close together is a dead stream; one or two, or errors far apart,
 /// are hiccups.
 #[test]
@@ -400,21 +422,22 @@ fn stereo_channel(samples: Vec<f32>, linear: Option<f32>, at: [f32; 3], looping:
 #[test]
 fn decoded_sounds_stay_within_the_budget_least_recently_used_out() {
     let mut cache = SoundCache::default();
-    let quarter = CACHE_BYTES / 4 / std::mem::size_of::<f32>();
+    let budget = 4096;
+    let quarter = budget / 4 / std::mem::size_of::<f32>();
     let sound = || Some((Arc::new(vec![0.0f32; quarter]), 44100, 1));
     for key in ["a", "b", "c", "d"] {
-        cache.insert(key.into(), sound());
+        cache.insert_with_budget(key.into(), sound(), budget);
     }
     assert!(cache.get("a").is_some());
-    cache.insert("e".into(), sound());
-    assert!(cache.bytes <= CACHE_BYTES);
+    cache.insert_with_budget("e".into(), sound(), budget);
+    assert!(cache.bytes <= budget);
     assert!(
         cache.get("b").is_none(),
         "the least recently used goes first"
     );
     assert!(cache.get("a").is_some() && cache.get("e").is_some());
     // A failed load is remembered without counting.
-    cache.insert("missing".into(), None);
+    cache.insert_with_budget("missing".into(), None, budget);
     assert_eq!(cache.get("missing"), Some(None));
 }
 #[test]

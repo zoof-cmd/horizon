@@ -18,6 +18,106 @@ fn refused(text: &str) -> String {
 }
 
 #[test]
+fn required_capabilities_are_closed_and_optional() {
+    use horizon_shader_api::manifest::Requirement;
+    let base = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n";
+    let stage = "[sky]\nfile = \"sky.wgsl\"\n";
+    assert!(
+        Manifest::parse(&format!("{base}{stage}"))
+            .unwrap()
+            .requires
+            .is_empty()
+    );
+    let all = format!(
+        "{base}requires = [\"compute\", \"depth_load\", \"hiz\", \"history\", \"ray_query\"]\n{stage}"
+    );
+    assert_eq!(
+        Manifest::parse(&all).unwrap().requires,
+        [
+            Requirement::Compute,
+            Requirement::DepthLoad,
+            Requirement::Hiz,
+            Requirement::History,
+            Requirement::RayQuery,
+        ]
+    );
+    assert!(refused(&format!("{base}requires = [\"unknown\"]\n")).contains("unknown"));
+    assert!(
+        refused(&format!("{base}requires = [\"compute\", \"compute\"]\n")).contains("duplicate")
+    );
+}
+
+#[test]
+fn hiz_manifest_stage_and_reduction_are_checked() {
+    use horizon_shader_api::manifest::{HiZ, HiZReduction, HiZStage};
+    let head = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n[sky]\nfile = \"sky.wgsl\"\n";
+    assert_eq!(Manifest::parse(head).unwrap().hiz, None);
+    for (text, expected) in [
+        (
+            "stage = \"opaque\"",
+            HiZ {
+                stage: HiZStage::Opaque,
+                reduce: HiZReduction::Max,
+            },
+        ),
+        (
+            "stage = \"world\"\nreduce = \"min\"",
+            HiZ {
+                stage: HiZStage::World,
+                reduce: HiZReduction::Min,
+            },
+        ),
+        (
+            "stage = \"world\"\nreduce = \"max\"",
+            HiZ {
+                stage: HiZStage::World,
+                reduce: HiZReduction::Max,
+            },
+        ),
+    ] {
+        assert_eq!(
+            Manifest::parse(&format!("{head}[hiz]\n{text}\n"))
+                .unwrap()
+                .hiz,
+            Some(expected)
+        );
+    }
+    for text in [
+        "reduce = \"max\"",
+        "stage = \"transparent\"",
+        "stage = \"world\"\nreduce = \"both\"",
+        "stage = \"world\"\nextra = true",
+    ] {
+        assert!(
+            Manifest::parse(&format!("{head}[hiz]\n{text}\n")).is_err(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn hiz_post_pack_validates_with_level_uniform() {
+    let manifest = "schema = 1\nid = \"hiz_post\"\nname = \"Hi-Z\"\nversion = \"1\"\napi = \"0.2\"\n\
+                    [hiz]\nstage = \"world\"\n[[post]]\nfile = \"post.wgsl\"\n";
+    let shader = "fn post(input: PostInput) -> vec4<f32> {\n\
+                  let level = i32(hiz_levels - 1u);\n\
+                  let d = textureLoad(hiz, vec2<i32>(0, 0), level).r;\n\
+                  return vec4<f32>(vec3<f32>(d), 1.0);\n}\n";
+    let files = [
+        (MANIFEST.to_owned(), manifest.as_bytes().to_vec()),
+        ("post.wgsl".to_owned(), shader.as_bytes().to_vec()),
+    ]
+    .into_iter()
+    .collect();
+    let pack = Pack::from_files(files).unwrap();
+    let composed =
+        horizon_shader_api::compose(&pack, horizon_shader_api::StageKind::Post, "post.wgsl");
+    assert!(composed.text.contains("var hiz: texture_2d<f32>"));
+    assert!(composed.text.contains("var<uniform> hiz_levels: u32"));
+    horizon_shader_api::check(&pack).unwrap();
+}
+
+#[test]
 fn reads_every_key_of_schema_1() {
     let m = Manifest::parse(&sample_text()).unwrap();
     assert_eq!(

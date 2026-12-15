@@ -80,6 +80,21 @@ away from it saves its changes, as Apply does). A `shaders/` pack's
 options are saved to `shaderpacks/<pack>.txt` (`NAME=value` lines), and the pack loads again with them, with Apply
 (shown while they differ from the saved ones) or on leaving the screen; a Horizon pack's apply at once.
 
+Two settings on the Shaders page lighten a `shaders/` pack's shadows, which on integrated graphics are much of what
+the pack costs. **Shadow Quality** (`shadowQuality` in `horizon-graphics.txt`: 0.25x, 0.5x, 0.75x, 1x by default,
+1.5x, 2x) is OptiFine's: the shadow map's side is the pack's `shadowMapResolution` times it (never below 256 texels
+unless the pack asks for fewer, nor above the GPU's limit), and packs read it as `MC_SHADOW_QUALITY`; a change
+compiles the pack again. **Max Shadow Distance** (`maxShadowDistance`, 4 to 32 chunks in steps of 4, 32 by default)
+is Iris's: terrain farther than that from the camera is not drawn into the shadow map. The light's square the pack
+projects stays as it sets it, so only the far casters are lost; with the pack's `shadowDistanceRenderMul` the
+distance is `shadowDistance` times it, capped by the setting, and without it the cap applies only where it is
+nearer than `shadowDistance`.
+
+Upscaling and frame generation work with these packs too. A classic pack draws at the Upscaling ratio's share of the window,
+AMD FSR 1 or AMD FSR 3.1 (the Upscaler, on the graphics settings' Technologies page) rebuilds its picture to the window, and
+frame generation interpolates frames from the pack's picture on SDR output. The settings for all three are on that page and
+are described in [graphics.md](graphics.md).
+
 ## Testing a pack frame by frame
 
 A pack that keeps something from frame to frame (kept resources, eased values) draws a little differently in every run,

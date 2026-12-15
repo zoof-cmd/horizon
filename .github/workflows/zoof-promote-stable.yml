@@ -1,0 +1,54 @@
+name: zoof promote stable
+# Marks a Nightly that was checked by hand as a Stable build for Zoof Launcher: a new release
+# stable-<date>-<commit> on the same commit, with the Nightly's files, after checking them against its SHA256SUMS.
+# Zoof Launcher's Stable channel plays the newest stable-* release, or last week's Nightly while there is none.
+on:
+  workflow_dispatch:
+    inputs:
+      nightly:
+        description: "Nightly tag to promote (nightly-YYYY-MM-DD-<commit>)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    name: promote ${{ inputs.nightly }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      NIGHTLY: ${{ inputs.nightly }}
+    steps:
+      - name: Check the tag
+        run: |
+          if [[ ! "$NIGHTLY" =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{7,40}$ ]]; then
+            echo "::error::Not a Nightly tag: $NIGHTLY"
+            exit 1
+          fi
+          STABLE="stable-${NIGHTLY#nightly-}"
+          if gh release view "$STABLE" >/dev/null 2>&1; then
+            echo "::error::$STABLE already exists"
+            exit 1
+          fi
+          COMMIT=$(gh api "repos/$GH_REPO/commits/$NIGHTLY" --jq .sha)
+          echo "STABLE=$STABLE" >> "$GITHUB_ENV"
+          echo "COMMIT=$COMMIT" >> "$GITHUB_ENV"
+          echo "$NIGHTLY ($COMMIT) -> $STABLE"
+      - name: Download and check the Nightly's files
+        run: |
+          mkdir dist && cd dist
+          gh release download "$NIGHTLY"
+          ls -l
+          sha256sum -c SHA256SUMS
+      - name: Create the Stable release
+        run: |
+          cd dist
+          gh release create "$STABLE" --target "$COMMIT" --latest=false \
+            --title "Horizon $STABLE" \
+            --notes "Stable build for Zoof Launcher: $NIGHTLY, checked by hand, commit ${COMMIT:0:7}." \
+            *
+          gh release view "$STABLE" --json assets --jq '.assets[].name'

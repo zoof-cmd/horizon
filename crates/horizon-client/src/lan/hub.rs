@@ -2376,7 +2376,12 @@ impl Hub {
         let Some(g) = self.guest(conn) else {
             return Vec::new();
         };
-        let packet = self.commands_packet(g.permission);
+        let packet = self.commands_packet(
+            g.permission,
+            crate::pregen::without_cheats()
+                && self.config.integrated
+                && self.singleplayer_owner == Some(g.uuid),
+        );
         packet
             .nodes
             .get(packet.root as usize)
@@ -2423,7 +2428,7 @@ impl Hub {
     }
 
     /// The command tree a player of this permission level gets.
-    fn commands_packet(&self, permission: u8) -> play::Commands {
+    fn commands_packet(&self, permission: u8, pregen_open: bool) -> play::Commands {
         match &self.sync.commands {
             Some(tree) => {
                 let dedicated = !self.config.integrated;
@@ -2442,6 +2447,7 @@ impl Hub {
                     &extra,
                     &self.sync.features,
                     &self.rule_registry,
+                    pregen_open,
                 )
             }
             None => play::Commands {
