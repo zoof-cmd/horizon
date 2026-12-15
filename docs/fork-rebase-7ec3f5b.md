@@ -15,3 +15,5 @@ The merge from 83fb8bb is incomplete and has not been built or tested.
 - `crates/horizon-client-render/src/gfx/world_post.rs` → retain upstream warped reprojection and fork upscaling sizes and object motion, with distinct field names.
 - `crates/horizon-client-render/src/world_post.wgsl` → combine upstream warp reprojection and fork TAA upscaling/object motion; uniform layout follows Rust.
 - `crates/horizon-client-render/src/graphics_ui.rs` → retain independent upstream settings and fork Bedrock HUD tests.
+- `crates/horizon-client-render/src/gfx/frame_gen.rs` → reuse fork object-motion pass for TAA and frame generation with upstream warp parameters and reprojection.
+- `crates/horizon-client-render/src/gfx.rs` → retain fork mesh shaders and frame generation over packs, upstream post-pack mod primitives and warp-aware camera motion.
