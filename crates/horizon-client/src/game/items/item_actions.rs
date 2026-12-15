@@ -155,7 +155,8 @@ impl Game<'_> {
                     mod_api::InteractionResult::Pass | mod_api::InteractionResult::TryWithEmptyHand
                 )
             {
-                return Ok(self.interaction_consumed(answer));
+                return Ok(answer == mod_api::InteractionResult::Fail
+                    || self.interaction_consumed(answer));
             }
         }
         // `AbstractNautilus.interact` keeps a clicked nautilus

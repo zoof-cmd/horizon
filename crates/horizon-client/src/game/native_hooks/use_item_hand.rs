@@ -53,7 +53,7 @@ impl Game<'_> {
         answer
     }
 
-    /// `Player.interactOn`: Fail skips this interaction, not the hand loop.
+    /// `Player.interactOn`: Fail stops the click without swinging.
     pub(in crate::game) fn entity_interaction(&mut self, hand: Hand, id: i32) -> Option<bool> {
         if self.spectator() || !mod_api::__private::listened(mod_api::HookId::EntityInteract) {
             return None;
@@ -66,7 +66,10 @@ impl Game<'_> {
         self.native_entity_interact(dimension, hand, id, &kind, stack.as_ref(), &mut result);
         match result? {
             mod_api::InteractionResult::Pass | mod_api::InteractionResult::TryWithEmptyHand => None,
-            answer => Some(self.with_hand(hand, |g| g.interaction_consumed(answer))),
+            answer => Some(
+                answer == mod_api::InteractionResult::Fail
+                    || self.with_hand(hand, |g| g.interaction_consumed(answer)),
+            ),
         }
     }
 
