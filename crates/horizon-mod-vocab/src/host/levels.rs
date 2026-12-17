@@ -1638,6 +1638,17 @@ pub trait LevelsBackendMut {
     /// 3008) when `data` isn't one.
     #[access(WorldOnly)]
     fn level_level_event(&mut self, level: LevelRef, id: i32, pos: [i32; 3], data: i32) -> bool;
+    /// Plays a nearby level event, excluding the specified player when present.
+    /// Returns false for a stale player or whenever `level_level_event` refuses.
+    #[access(WorldOnly)]
+    fn level_level_event_except(
+        &mut self,
+        level: LevelRef,
+        except: Option<PlayerRef>,
+        id: i32,
+        pos: [i32; 3],
+        data: i32,
+    ) -> bool;
     /// Side: server.
     /// Plays level event `id` at `pos` with `data` for every player on the
     /// server, in every level and at any distance (`ServerLevel.globalLevelEvent`).

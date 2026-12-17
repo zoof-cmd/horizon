@@ -61,13 +61,30 @@ impl Game<'_> {
         pos: [i32; 3],
         data: i32,
     ) -> bool {
+        self.level_level_event_except(level, None, id, pos, data)
+    }
+    pub(super) fn level_level_event_except(
+        &mut self,
+        level: LevelRef,
+        except: Option<mod_api::PlayerRef>,
+        id: i32,
+        pos: [i32; 3],
+        data: i32,
+    ) -> bool {
         if !self.level_in_place(level) {
             return false;
         }
         if !level_event_data_ok(id, data, self.res.facts().states.len()) {
             return false;
         }
-        self.level_event_at(id, pos, data);
+        let source = match except {
+            Some(player) => match self.entity_uuid(player.entity()) {
+                Some(uuid) => Some(horizon_world::level::LevelEventPlayer(uuid)),
+                None => return false,
+            },
+            None => None,
+        };
+        self.level_event_from(source, id, pos, data);
         true
     }
     /// Plays level event `id` for every player on the server

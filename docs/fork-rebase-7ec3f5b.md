@@ -18,3 +18,7 @@ has not yet been built or tested; the combined graphics paths require CI validat
 - `crates/horizon-client-render/src/graphics_ui.rs` → retain independent upstream settings and fork Bedrock HUD tests.
 - `crates/horizon-client-render/src/gfx/frame_gen.rs` → reuse fork object-motion pass for TAA and frame generation with upstream warp parameters and reprojection.
 - `crates/horizon-client-render/src/gfx.rs` → retain fork mesh shaders and frame generation over packs, upstream post-pack mod primitives and warp-aware camera motion.
+
+### Level events with an excluded player
+
+`LevelsBackendMut::level_level_event_except` excludes a resolved `PlayerRef` by UUID using the existing local and LAN event path. A stale player, unavailable level or invalid event data is refused. The existing event method delegates with no exclusion.
