@@ -471,12 +471,12 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::Upscaling,
                             High,
-                            "Renders smaller and rebuilds it: TAA or FSR, packs too. Faster, softer.",
+                            "Quality renders at 67% per axis, Performance at 50%. Native keeps the scale.",
                         ),
                         h(
                             H::Upscaler,
                             Medium,
-                            "TAA or AMD FSR 3.1 rebuilds the world, packs too. FSR: sharper, more GPU.",
+                            "Select TAA or AMD FSR 3.1. Both use previous frames and replace FXAA or MSAA.",
                         ),
                         h(
                             H::UpscalingSharpness,
@@ -490,7 +490,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                     vec![h(
                         H::FrameGeneration,
                         Medium,
-                        "Shows a made-up frame between each two real ones: smoother, a little more lag.",
+                        "Adds intermediate frames. May pause under load. Use SDR with Iris packs.",
                     )],
                 ),
             ],
@@ -1073,7 +1073,7 @@ impl H {
                 },
             ),
             H::Upscaling => labelled("Upscaling", g.upscaling.label()),
-            H::Upscaler => labelled("Upscaler", g.upscaler.label()),
+            H::Upscaler => labelled("Upscaler", if g.taa { g.upscaler.label() } else { "Off" }),
             H::UpscalingSharpness => {
                 labelled("Upscaling Sharpness", format!("{}%", g.upscaling_sharpness))
             }
@@ -1232,7 +1232,16 @@ impl H {
                 let next = step(&Upscaling::ALL, g.upscaling, back);
                 set_upscaling(g, next);
             }
-            H::Upscaler => g.upscaler = step(&TemporalUpscaler::ALL, g.upscaler, back),
+            H::Upscaler => {
+                g.upscaler = if g.taa {
+                    step(&TemporalUpscaler::ALL, g.upscaler, back)
+                } else if back {
+                    TemporalUpscaler::Taa
+                } else {
+                    TemporalUpscaler::Fsr
+                };
+                set_antialiasing(g, false, true, false);
+            }
             H::ScreenshotQuality => {
                 g.screenshot_quality = step(
                     &crate::graphics::SCREENSHOT_QUALITIES,
@@ -1720,12 +1729,9 @@ impl Item {
     }
 }
 
-/// Whether a setting is on the screen now: the Upscaler only while TAA is, which picking an
-/// Upscaling ratio turns on. Upscaling itself is always there: under a `shaders/` pack it
-/// sizes the pack's picture whatever the anti-aliasing (FSR 1 or FSR 3.1 rebuild it).
+/// The upscaler is selectable even when temporal anti-aliasing is off.
 fn shown(item: Item, s: &Settings) -> bool {
     match item {
-        Item::Horizon(H::Upscaler) => s.horizon.taa,
         Item::Horizon(H::ShowCoordinates | H::ShowPaperDoll | H::BedrockChat) => {
             s.bedrock_hud_available
         }
@@ -2111,7 +2117,7 @@ mod tests {
             );
             ui.listed(s, SIZE)
         };
-        // The Upscaler shows only with TAA, off by default; Bedrock HUD rows only when active.
+        // Bedrock HUD rows only when active.
         let on = |page| -> Vec<(Page, Item)> {
             items()
                 .into_iter()
@@ -2119,12 +2125,7 @@ mod tests {
                     *p == page
                         && !matches!(
                             i,
-                            Item::Horizon(
-                                H::Upscaler
-                                    | H::ShowCoordinates
-                                    | H::ShowPaperDoll
-                                    | H::BedrockChat
-                            )
+                            Item::Horizon(H::ShowCoordinates | H::ShowPaperDoll | H::BedrockChat)
                         )
                 })
                 .collect()
@@ -2726,13 +2727,14 @@ mod tests {
     }
 
     #[test]
-    fn the_upscaler_cycles_taa_and_fsr_and_shows_only_with_taa() {
+    fn choosing_fsr_directly_replaces_msaa_and_preserves_the_ratio() {
         let mut s = Settings::default();
         let item = Item::Horizon(H::Upscaler);
-        assert!(!shown(item, &s));
-        s.horizon.taa = true;
+        set_antialiasing(&mut s.horizon, false, false, true);
         assert!(shown(item, &s));
         item.cycle(&mut s, false, [854, 480], &NONE);
+        assert!(s.horizon.taa && !s.horizon.msaa4x && !s.horizon.fxaa);
+        assert_eq!(s.horizon.upscaling, Upscaling::Native);
         assert_eq!(s.horizon.upscaler, TemporalUpscaler::Fsr);
         assert_eq!(item.label(&s, &NONE).plain(), "Upscaler: AMD FSR 3.1");
         item.cycle(&mut s, false, [854, 480], &NONE);
@@ -2808,9 +2810,9 @@ mod tests {
         assert_eq!(s.horizon.upscaling, Upscaling::Native);
         assert_eq!(item.label(&s, &NONE).plain(), "Anti-aliasing: Off");
 
-        // The Upscaling row is always on the screen, the Upscaler only while TAA is on.
+        // Both choices remain reachable after switching temporal AA off.
         assert!(shown(upscaling, &s));
-        assert!(!shown(Item::Horizon(H::Upscaler), &s));
+        assert!(shown(Item::Horizon(H::Upscaler), &s));
         s.horizon.taa = true;
         assert!(shown(Item::Horizon(H::Upscaler), &s));
     }
