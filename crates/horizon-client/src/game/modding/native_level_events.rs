@@ -84,7 +84,22 @@ impl Game<'_> {
             },
             None => None,
         };
-        self.level_event_from(source, id, pos, data);
+        let local_excluded = source.is_some_and(|source| {
+            self.level
+                .player_uuid
+                .is_some_and(|uuid| horizon_client::lan::playerdata::ints_uuid(uuid) == source.0)
+        });
+        if local_excluded {
+            let event = LevelEvent::LevelEvent {
+                id,
+                pos: horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]),
+                data,
+                source,
+            };
+            self.lan_record_events(&[event]);
+        } else {
+            self.level_event_from(source, id, pos, data);
+        }
         true
     }
     /// Plays level event `id` for every player on the server

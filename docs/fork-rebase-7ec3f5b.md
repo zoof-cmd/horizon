@@ -21,7 +21,7 @@ has not yet been built or tested; the combined graphics paths require CI validat
 
 ### Level events with an excluded player
 
-`LevelsBackendMut::level_level_event_except` excludes a resolved `PlayerRef` by UUID using the existing local and LAN event path. A stale player, unavailable level or invalid event data is refused. The existing event method delegates with no exclusion.
+`LevelsBackendMut::level_level_event_except` excludes a resolved `PlayerRef` by UUID. It suppresses local playback for the host and filters LAN guests through the event queue. A stale player, unavailable level or invalid event data is refused. The existing event method delegates with no exclusion.
 
 ### Narrow LevelHost reads
 
