@@ -484,6 +484,22 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
                 .behaviours
                 .is_raining_at(self, BlockPos::new(pos[0], pos[1], pos[2]))
     }
+    fn biome_at(&self, pos: [i32; 3]) -> Option<String> {
+        if !self.native_authoritative {
+            return None;
+        }
+        let [qx, qy, qz] = self
+            .biome_zoom
+            .quart_at_block(BlockPos::new(pos[0], pos[1], pos[2]));
+        let chunk = self.world.chunks.get(&(qx >> 2, qz >> 2))?;
+        let y = qy.clamp(self.world.shape.min_y >> 2, (self.world.shape.max_y() - 1) >> 2) << 2;
+        Some(
+            self.biomes
+                .get(chunk.biome(qx << 2, y, qz << 2))
+                .name
+                .clone(),
+        )
+    }
     fn is_raining(&self) -> bool {
         self.native_authoritative && self.raining
     }

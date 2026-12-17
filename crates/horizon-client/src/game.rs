@@ -419,6 +419,7 @@ struct GameLevel<'w> {
     /// (`Entity.isIgnoringBlockTriggers`).
     trigger_extras: Vec<Aabb>,
     biomes: &'w Biomes,
+    biome_zoom: horizon_core::biome::BiomeZoom,
     seed: i64,
     behaviours: &'w Behaviours,
     items: &'w Items,
@@ -3295,6 +3296,7 @@ impl Game<'_> {
             trigger_hooks,
             trigger_extras,
             world: &mut self.world,
+            biome_zoom: self.streaming.biome_zoom,
             facts: self.res.facts(),
             collision: self.collision,
             events: &mut self.level_events,

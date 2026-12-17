@@ -25,7 +25,7 @@ has not yet been built or tested; the combined graphics paths require CI validat
 
 ### Narrow LevelHost reads
 
-Added defaulted `biome_at`, `is_raining`, `can_see_sky`, and `has_water_ticket`. The read-only game host delegates to the level backend; the block write host reads rain, sky light and tickets directly. Its biome read retains the `None` default because it cannot access the backend's biome zoom. Other hosts without level access retain safe defaults.
+Added defaulted `biome_at`, `is_raining`, `can_see_sky`, and `has_water_ticket`. The read-only game host delegates to the level backend; the block write host reads rain, sky light and tickets directly and uses the current level's biome zoom and loaded chunks for biome lookup. Other hosts without level access retain safe defaults.
 
 ### Unfinalized mob spawning
 
