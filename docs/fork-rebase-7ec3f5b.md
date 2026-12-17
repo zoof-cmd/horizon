@@ -31,6 +31,15 @@ Added defaulted `biome_at`, `is_raining`, `can_see_sky`, and `has_water_ticket`.
 
 `LevelsBackendMut::level_spawn_mob_unfinalized` uses the raw construction and join path without `finalize_spawn` or vanilla finalization. It applies the same level, bounds and loaded-chunk checks as `level_spawn_mob`. Dragons use their existing dedicated join path and skip its finalization rolls.
 
-### Maximum air supply (not implemented)
+### Maximum air supply
 
-`entity_set_max_air_supply` is not exposed: max air is currently derived from species rather than stored in player, LAN guest and mob state. A correct setter also needs the breathing paths, persistence and client synchronization updated; setting only the current air or keeping an unrelated cache would not satisfy this contract.
+`entity_set_max_air_supply` / `entity_max_air_supply` are implemented for mobs:
+- Mob state stores an optional override in `Extra.max_air_supply` (saved as NBT key `MaxAirSupply`, non-vanilla).
+- `Mob::max_air_supply()` returns the override when set, otherwise the species default (300, dolphin 4800, axolotl 6000).
+- Breathing, drowning and air refill logic in `ai.rs` reads `m.max_air_supply()` and automatically respects the override.
+- `entity_set_max_air_supply` clamps current air to the new maximum and sets `needs_sync`.
+- Persistence: the override is saved with the mob and restored on load.
+
+Limitations:
+- Players and LAN guests: setter returns `false` (their maximum is fixed at 300, matching Java where the MORE_AIR effect does not apply to players).
+- Client bubble bar: continues to compute the maximum from species locally (no synchronization of the override to clients); this matches Java behaviour where the client also derives the maximum from the entity type.

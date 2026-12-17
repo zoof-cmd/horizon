@@ -576,7 +576,9 @@ pub trait EntitiesBackend {
     fn entity_air_supply(&self, entity: EntityRef) -> Option<i32>;
     /// Side: server.
     /// The most air the entity holds (`Entity.getMaxAirSupply`): 300, a
-    /// dolphin's 4800, an axolotl's 6000.
+    /// dolphin's 4800, an axolotl's 6000. This reflects any mod-driven
+    /// override set by `entity_set_max_air_supply`; for players and guests it
+    /// is always 300.
     #[access(WorldOnly)]
     fn entity_max_air_supply(&self, entity: EntityRef) -> Option<i32>;
     /// Side: server.
@@ -1172,6 +1174,14 @@ pub trait EntitiesBackendMut {
     /// Sets the entity's air (`Entity.setAirSupply`).
     #[access(WorldOnly)]
     fn entity_set_air_supply(&mut self, entity: EntityRef, air: i32) -> bool;
+    /// Side: server.
+    /// Sets the entity's maximum air supply, overriding the species default
+    /// (`Entity.getMaxAirSupply`). This is a mod-driven override on top of the
+    /// species value; it is saved with the mob and affects breathing, drowning
+    /// and air refill logic. Returns `false` for players, guests, and non-mob
+    /// entities (their maximum is fixed at 300 and not overridden).
+    #[access(WorldOnly)]
+    fn entity_set_max_air_supply(&mut self, entity: EntityRef, max: i32) -> bool;
     /// Side: server.
     /// Silences the mob or lets it make sounds again (`Entity.setSilent`).
     /// False for the other kinds.

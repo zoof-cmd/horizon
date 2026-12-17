@@ -424,11 +424,35 @@ impl Game<'_> {
             _ => false,
         }
     }
+    /// Sets the entity's maximum air supply, overriding the species default
+    /// (`Entity.getMaxAirSupply`). This is a mod-driven override on top of the
+    /// species value; it is saved with the mob and affects breathing, drowning
+    /// and air refill logic. Returns `false` for players, guests, and non-mob
+    /// entities (their maximum is fixed at 300 and not overridden).
+    pub(super) fn entity_set_max_air_supply(&mut self, entity: EntityRef, max: i32) -> bool {
+        match self.native_entity_target(entity) {
+            Some(Target::Mob(id)) => match self.mobs.iter_mut().find(|mob| mob.id == id) {
+                Some(mob) => {
+                    mob.extra.max_air_supply = Some(max);
+                    // Clamp current air to the new maximum
+                    mob.air = mob.air.min(max);
+                    mob.needs_sync = true;
+                    true
+                }
+                None => false,
+            },
+            // Players and guests have a fixed max air of 300; no override.
+            Some(Target::Player) | Some(Target::Guest(_)) => false,
+            _ => false,
+        }
+    }
     /// The most air the entity holds (`Entity.getMaxAirSupply`): 300, a
-    /// dolphin's 4800, an axolotl's 6000.
+    /// dolphin's 4800, an axolotl's 6000. This reflects any mod-driven
+    /// override set by `entity_set_max_air_supply`; for players and guests it
+    /// is always 300.
     pub(super) fn entity_max_air_supply(&self, entity: EntityRef) -> Option<i32> {
         match self.native_entity_body(entity)? {
-            Body::Mob(m) => Some(max_air(Some(m.species()))),
+            Body::Mob(m) => Some(m.max_air_supply()),
             _ => Some(max_air(None)),
         }
     }

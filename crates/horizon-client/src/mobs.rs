@@ -1155,6 +1155,10 @@ pub struct Extra {
     pub death_table_seed: i64,
     /// `Rabbit.moreCarrotTicks`: how long it is full of carrots (saved as `MoreCarrotTicks`).
     pub more_carrot_ticks: i32,
+    /// Mod-driven override of `Entity.getMaxAirSupply` (saved as `MaxAirSupply`).
+    /// When `Some`, this value replaces the species default for breathing,
+    /// drowning and air refill logic. `None` means the species default applies.
+    pub max_air_supply: Option<i32>,
     /// `Ocelot.DATA_TRUSTING`: it no longer runs from players.
     pub trusting: bool,
     /// `Mannequin.DATA_IMMOVABLE`: it neither moves nor falls (`isEffectiveAi` is false).
@@ -4231,12 +4235,14 @@ impl Mob {
         self.kind.species
     }
     /// Entity.getMaxAirSupply and the aquatic species' overrides.
+    /// Returns the mod-driven override (`extra.max_air_supply`) when set,
+    /// otherwise the species default.
     pub fn max_air_supply(&self) -> i32 {
-        match self.species() {
+        self.extra.max_air_supply.unwrap_or_else(|| match self.species() {
             Species::Axolotl => axolotl::MAX_AIR,
             Species::Dolphin => 4800,
             _ => 300,
-        }
+        })
     }
     /// `Entity.getSoundSource`: the mixer group this mob's sounds play in,
     /// hostile for a killer bunny whatever its species' default.

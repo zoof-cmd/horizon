@@ -1041,6 +1041,11 @@ pub fn mob_to_nbt(
             string(&format!("minecraft:{sound}")),
         );
     }
+    // Mod-driven override of max air supply (non-vanilla key: MaxAirSupply).
+    // Only saved when explicitly set by a mod.
+    if let Some(max_air) = m.extra.max_air_supply {
+        map.insert("MaxAirSupply".into(), Tag::Int(max_air));
+    }
     match id {
         // Fox.addAdditionalSaveData; Horizon models only the type, the
         // flags and no trusted players yet.
@@ -2490,6 +2495,8 @@ fn mob_from_nbt_at(
     }
     read_variant(&mut m, tag);
     m.fire_ticks = i32::from(number(tag.get("Fire")).unwrap_or(0) as i16);
+    // Mod-driven override of max air supply (non-vanilla key: MaxAirSupply).
+    m.extra.max_air_supply = number(tag.get("MaxAirSupply")).map(|v| v as i32);
     // Entity.load: `input.getIntOr("Air", getMaxAirSupply())`, 4800 for a dolphin.
     m.air = number(tag.get("Air")).map_or(m.max_air_supply(), |air| air as i32);
     if m.species() == crate::mobs::Species::Allay {
