@@ -727,6 +727,18 @@ impl<'a: 'b, 'b, L: std::ops::Deref<Target = super::GameLevel<'a>>> mod_api::Lev
     fn is_raining_at(&self, pos: [i32; 3]) -> bool {
         mod_api::LevelHost::is_raining_at(&*self.level, pos)
     }
+    fn biome_at(&self, pos: [i32; 3]) -> Option<String> {
+        mod_api::LevelHost::biome_at(&*self.level, pos)
+    }
+    fn is_raining(&self) -> bool {
+        mod_api::LevelHost::is_raining(&*self.level)
+    }
+    fn can_see_sky(&self, pos: [i32; 3]) -> bool {
+        mod_api::LevelHost::can_see_sky(&*self.level, pos)
+    }
+    fn has_water_ticket(&self, pos: [i32; 3]) -> bool {
+        mod_api::LevelHost::has_water_ticket(&*self.level, pos)
+    }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::LevelHost::enabled_features(&*self.level)
     }

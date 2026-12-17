@@ -528,12 +528,29 @@ mod tests {
             }
             assert_eq!(game.level_is_raining_at(level, unloaded), None);
             assert_eq!(game.level_is_raining_at(level, [1, 4000, 1]), None);
+            let expected: Vec<_> = [plains, desert, snowy, unloaded]
+                .map(|pos| {
+                    (
+                        pos,
+                        game.level_biome_at(level, pos),
+                        game.level_can_see_sky(level, pos).unwrap_or(false),
+                        game.level_has_water_ticket(level, pos),
+                    )
+                })
+                .into();
+            let raining = game.level_is_raining(level).unwrap_or(false);
             game.with_level(|_, host, _| {
                 assert!(host.is_raining_at(plains));
                 assert!(!host.is_raining_at(roofed));
                 assert!(!host.is_raining_at(desert));
                 assert!(!host.is_raining_at(snowy));
                 assert!(!host.is_raining_at(unloaded));
+                assert_eq!(LevelHost::is_raining(host), raining);
+                for (pos, biome, sky, ticket) in expected {
+                    assert_eq!(LevelHost::biome_at(host, pos), biome);
+                    assert_eq!(LevelHost::can_see_sky(host, pos), sky);
+                    assert_eq!(LevelHost::has_water_ticket(host, pos), ticket);
+                }
             });
 
             game.world.weather.rain_level = (0.0, 0.0);
