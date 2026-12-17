@@ -261,6 +261,18 @@ impl LevelHost for ReadLevel<'_, '_> {
             .level_is_raining_at(self.level, pos)
             .unwrap_or(false)
     }
+    fn biome_at(&self, pos: [i32; 3]) -> Option<String> {
+        self.game.level_biome_at(self.level, pos)
+    }
+    fn is_raining(&self) -> bool {
+        self.game.level_is_raining(self.level).unwrap_or(false)
+    }
+    fn can_see_sky(&self, pos: [i32; 3]) -> bool {
+        self.game.level_can_see_sky(self.level, pos).unwrap_or(false)
+    }
+    fn has_water_ticket(&self, pos: [i32; 3]) -> bool {
+        self.game.level_has_water_ticket(self.level, pos)
+    }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::FeatureFlags::new(self.game.enabled_feature_ids().clone())
     }

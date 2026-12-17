@@ -484,6 +484,17 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
                 .behaviours
                 .is_raining_at(self, BlockPos::new(pos[0], pos[1], pos[2]))
     }
+    fn is_raining(&self) -> bool {
+        self.native_authoritative && self.raining
+    }
+    fn can_see_sky(&self, pos: [i32; 3]) -> bool {
+        self.world.is_loaded_at(pos[0], pos[1], pos[2])
+            && super::native_level_refs::world_brightness(self.world, mod_api::LightLayer::Sky, pos)
+                >= 15
+    }
+    fn has_water_ticket(&self, pos: [i32; 3]) -> bool {
+        self.native_authoritative && self.world.water_tickets.contains(pos)
+    }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::FeatureFlags::new(self.enabled_features.clone())
     }

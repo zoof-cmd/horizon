@@ -22,3 +22,7 @@ has not yet been built or tested; the combined graphics paths require CI validat
 ### Level events with an excluded player
 
 `LevelsBackendMut::level_level_event_except` excludes a resolved `PlayerRef` by UUID using the existing local and LAN event path. A stale player, unavailable level or invalid event data is refused. The existing event method delegates with no exclusion.
+
+### Narrow LevelHost reads
+
+Added defaulted `biome_at`, `is_raining`, `can_see_sky`, and `has_water_ticket`. The read-only game host delegates to the level backend; the block write host reads rain, sky light and tickets directly. Its biome read retains the `None` default because it cannot access the backend's biome zoom. Other hosts without level access retain safe defaults.

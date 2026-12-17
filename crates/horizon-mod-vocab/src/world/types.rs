@@ -1676,6 +1676,22 @@ pub trait LevelHost {
     fn is_raining_at(&self, _pos: [i32; 3]) -> bool {
         unimplemented!("LevelHost::is_raining_at")
     }
+    /// Biome at a position, when available.
+    fn biome_at(&self, _pos: [i32; 3]) -> Option<String> {
+        None
+    }
+    /// Whether rain is active across the level.
+    fn is_raining(&self) -> bool {
+        false
+    }
+    /// Whether the loaded position has full sky light.
+    fn can_see_sky(&self, _pos: [i32; 3]) -> bool {
+        false
+    }
+    /// Whether the position has a water ticket.
+    fn has_water_ticket(&self, _pos: [i32; 3]) -> bool {
+        false
+    }
     /// `LevelReader.enabledFeatures`: the feature flags the world enables.
     fn enabled_features(&self) -> FeatureFlags {
         unimplemented!("LevelHost::enabled_features")
