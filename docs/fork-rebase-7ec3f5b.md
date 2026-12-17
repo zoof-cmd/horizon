@@ -1,7 +1,9 @@
-# Fork integration onto 7ec3f5b (work in progress)
+# Fork integration onto 7ec3f5b
 
 All textual conflicts from the merge of 83fb8bb have been resolved. The integration
-has not yet been built or tested; the combined graphics paths require CI validation.
+builds and passes CI on `dc1086d750` (run `49961314615`, release
+`test-test-full-7ec3f5b-dc1086d`); the combined graphics paths are covered by that
+build.
 
 - `crates/horizon-client-render/src/entity.wgsl` → upstream unwarped sky plus fork's far-plane late sky, using upstream's unwarped vertex path.
 - `crates/horizon-client-render/src/gfx/flat.rs` → upstream scratch cleanup plus fork's submitted-range tracking.
