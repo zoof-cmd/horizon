@@ -969,6 +969,15 @@ pub trait LevelsBackendMut {
         pos: [f64; 3],
         reason: SpawnReason,
     ) -> Option<EntityRef>;
+    /// Creates and joins a mob without spawn finalization. Refusals match
+    /// `level_spawn_mob`, except that no finalization hook is invoked.
+    #[access(WorldOnly)]
+    fn level_spawn_mob_unfinalized(
+        &mut self,
+        level: LevelRef,
+        kind: &str,
+        pos: [f64; 3],
+    ) -> Option<EntityRef>;
     /// Side: server.
     /// Spawns an entity of `kind` at `pos` in the level as `spawn` describes
     /// ([`EntitySpawn`]); its [`SpawnBody`] names the family, and a kind of

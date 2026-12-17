@@ -35,6 +35,28 @@ impl Game<'_> {
         let id = self.spawn_mob_spawned(kind, pos, SpawnSite::Finalizing(reason))?;
         Some(EntityRef::new(level.epoch(), id))
     }
+    /// Creates and joins a mob without running its spawn finalization.
+    pub(super) fn level_spawn_mob_unfinalized(
+        &mut self,
+        level: LevelRef,
+        kind: &str,
+        pos: [f64; 3],
+    ) -> Option<EntityRef> {
+        if self.entity_ids_exhausted()
+            || !self.level_in_place(level)
+            || !pos.iter().all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let block = pos.map(|v| v.floor() as i32);
+        if self.level_in_spawnable_bounds(level, block) != Some(true)
+            || !self.world.loaded(block[0], block[2])
+        {
+            return None;
+        }
+        let id = self.spawn_mob_spawned(kind, pos, SpawnSite::Raw)?;
+        Some(EntityRef::new(level.epoch(), id))
+    }
     /// `LevelRef::spawn_entity`: the body's family picks the path. `General` is a declared
     /// general type's fresh row (`spawn_fresh_general_row`) with the spawn's motion and no
     /// payload; `Living` is `level_spawn_mob`, its velocity and rotation set after; `Thrown`

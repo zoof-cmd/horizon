@@ -5082,13 +5082,14 @@ impl Game<'_> {
         match finalized {
             Finalized::Cancelled => return None,
             Finalized::Skipped => {}
-            Finalized::Done => {
+            Finalized::Done if site != SpawnSite::Raw => {
                 // Mob.finalizeSpawn (EnderDragon keeps it): the follow range's
                 // `random.triangle(0, 0.11485)`, then `setLeftHanded(nextFloat() < 0.05)`, from the
                 // level's random. Neither changes how the dragon flies.
                 let _ = self.world.random.triangle(0.0, 0.114_850_000_000_000_01);
                 let _ = self.world.random.next_float();
             }
+            Finalized::Done => {}
         }
         // The dragon's own random (`Entity.random`), not the level's.
         let seed = random_source::unique_seed();

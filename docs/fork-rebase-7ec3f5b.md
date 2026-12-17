@@ -26,3 +26,7 @@ has not yet been built or tested; the combined graphics paths require CI validat
 ### Narrow LevelHost reads
 
 Added defaulted `biome_at`, `is_raining`, `can_see_sky`, and `has_water_ticket`. The read-only game host delegates to the level backend; the block write host reads rain, sky light and tickets directly. Its biome read retains the `None` default because it cannot access the backend's biome zoom. Other hosts without level access retain safe defaults.
+
+### Unfinalized mob spawning
+
+`LevelsBackendMut::level_spawn_mob_unfinalized` uses the raw construction and join path without `finalize_spawn` or vanilla finalization. It applies the same level, bounds and loaded-chunk checks as `level_spawn_mob`. Dragons use their existing dedicated join path and skip its finalization rolls.
