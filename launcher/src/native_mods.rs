@@ -1610,6 +1610,7 @@ fn tool(rust: &Toolchain, rev: &str, progress: &impl Fn(Step)) -> Result<PathBuf
         progress(Step::Tool);
         let _ = fs::remove_file(dir.join(PIN));
         let partial = dir.join(".source");
+        let target_dir = dir.join("t");
         let top = unpack_object_until(
             &format!("horizon-mixins@{rev}"),
             &partial,
@@ -1622,8 +1623,13 @@ fn tool(rust: &Toolchain, rev: &str, progress: &impl Fn(Step)) -> Result<PathBuf
         cmd.args(["install", "--locked", "--force", "--path"])
             .arg(top.join("crates/horizon-mixins-cli"))
             .arg("--root")
-            .arg(&dir);
+            .arg(&dir)
+            // A short build folder: under `.source` the path of a build script passes Windows'
+            // 260 characters and the executable "is never executed".
+            .arg("--target-dir")
+            .arg(&target_dir);
         let built = run(cmd, "Building horizon-mixins", |_| {});
+        let _ = fs::remove_dir_all(&target_dir);
         let _ = fs::remove_dir_all(&partial);
         built?;
         fs::write(dir.join(PIN), &pin).map_err(|e| e.to_string())?;

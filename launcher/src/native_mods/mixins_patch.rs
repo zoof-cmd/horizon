@@ -134,6 +134,7 @@ fn install(
 /// The tool built from its pinned source with the carried patch, into `dir`.
 fn build(rust: &Toolchain, dir: &Path) -> Result<(), String> {
     let partial = dir.join(".source");
+    let target_dir = dir.join("t");
     // Built only during a native build: a stop ends its source download too.
     let top = super::unpack_object_until(
         &format!("horizon-mixins@{MIXINS_REV}"),
@@ -150,8 +151,13 @@ fn build(rust: &Toolchain, dir: &Path) -> Result<(), String> {
     cmd.args(["install", "--locked", "--force", "--path"])
         .arg(top.join("crates/horizon-mixins-cli"))
         .arg("--root")
-        .arg(dir);
+        .arg(dir)
+        // A short build folder: under `.source` the path of a build script passes Windows'
+        // 260 characters and the executable "is never executed".
+        .arg("--target-dir")
+        .arg(&target_dir);
     let built = run(cmd, "Building horizon-mixins", |_| {});
+    let _ = fs::remove_dir_all(&target_dir);
     let _ = fs::remove_dir_all(&partial);
     built
 }
