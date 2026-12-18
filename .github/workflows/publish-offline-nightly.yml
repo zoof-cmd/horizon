@@ -1,0 +1,52 @@
+name: Publish verified offline-signed Nightly
+on:
+  push:
+    branches: [publish/nightly-90b0715]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: zoof-cmd/horizon
+      SHA: 90b0715334369c29a0ce3ad94cbcfaa97a7435f5
+      TEST_TAG: test-test-modsdk-90b0715
+      UNSIGNED: unsigned-90b0715334369c29a0ce3ad94cbcfaa97a7435f5
+      TAG: nightly-2026-12-18-90b0715
+      TITLE: "Nightly 2026-12-18 · 90b0715"
+    steps:
+      - name: Assemble, verify and publish
+        run: |
+          set -euo pipefail
+          mkdir d && cd d
+          gh release download "$TEST_TAG" -R "$GH_REPO" -p 'horizon-*' -p SHA256SUMS
+          sha256sum -c SHA256SUMS
+          mv SHA256SUMS test.sums
+          gh release download "$UNSIGNED" -R "$GH_REPO" -p 'signed-apk.part*'
+          cat signed-apk.part0 signed-apk.part1 > armorizon-release-arm64-v8a.apk
+          rm signed-apk.part*
+          echo '577a560a3da9c9dc1a89ea3e8b714ac7fda0225c730978b70730c70f1eddbdac  armorizon-release-arm64-v8a.apk' | sha256sum -c
+          unzip -p armorizon-release-arm64-v8a.apk lib/arm64-v8a/libarmorizon.so > libarmorizon.so
+          echo 'b3963a9d27a28ec7cabbb39c7a4bafb173cca49c2bbad98a34239eb425e52d55  libarmorizon.so' | sha256sum -c
+          sha256sum armorizon-release-arm64-v8a.apk libarmorizon.so > SHA256SUMS
+          cat test.sums >> SHA256SUMS
+          rm test.sums
+          cat SHA256SUMS
+          cat > notes.md <<'NOTES'
+          Horizon for Windows, Linux and Android (ARM64).
+
+          - Upstream sync: Horizon's official Nightly 2026-12-13 (7ec3f5b) is merged, with the fork's FSR 3.1, frame generation, Hi-Z and Android work kept.
+          - Native mods: 260 of the 289 catalog mods build in CI. Windows builds of the horizon-mixins tool no longer hit the 260-character path limit. This nightly ships both SDKs (`horizon-sdk-linux-x86_64.tar.gz`, `horizon-sdk-windows-x64.tar.gz`) and the matching source. Native mods do not run on Android yet.
+          - Technologies page: clearer hints, and the Upscaler (TAA or AMD FSR 3.1) can be chosen with TAA off.
+          - Frame generation switches itself off when a made frame costs more GPU time than it saves (seen with heavy Iris packs on integrated GPUs).
+
+          Checksums are in SHA256SUMS.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$TAG" -R "$GH_REPO" --target "$SHA" --latest \
+            --title "$TITLE" --notes-file notes.md \
+            armorizon-release-arm64-v8a.apk libarmorizon.so horizon-*.tar.gz horizon-*.zip SHA256SUMS
+          gh release delete "$UNSIGNED" -R "$GH_REPO" --yes --cleanup-tag || true
+          gh release view "$TAG" -R "$GH_REPO" --json url,assets --jq '.url, (.assets[].name)'
